@@ -1,6 +1,6 @@
 {
-  "run_id": "20261128T143118Z",
-  "requested_date": "2026-11-28",
+  "run_id": "20261129T143121Z",
+  "requested_date": "2026-11-29",
   "resolved_date": "2026-11-27",
   "status": "ok",
   "stock_rows": 189,
@@ -9,7 +9,7 @@
   "updated_factor_score_rows": 189,
   "updated_regime_feature_rows": 1,
   "message": "Inserted/updated real NSE EOD rows from https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_27112026.csv",
-  "started_at": "2026-11-28T14:31:18.673711+00:00",
-  "finished_at": "2026-11-28T14:31:27.041395+00:00",
+  "started_at": "2026-11-29T14:31:21.867288+00:00",
+  "finished_at": "2026-11-29T14:31:29.409239+00:00",
   "updated_market_monthly_rows": 2
 }
