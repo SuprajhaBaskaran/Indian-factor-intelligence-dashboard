@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import {
-  Activity, BriefcaseBusiness, ChartNoAxesCombined, Database, LayoutDashboard,
+  Activity, Bell, BriefcaseBusiness, ChartNoAxesCombined, Database, LayoutDashboard,
   LogOut, Search, Settings, ShieldCheck, TrendingUp,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { getEodRefreshStatus, getExperimentManifest } from "@/lib/data";
+import { getEodRefreshStatus, getExperimentManifest, getSnapshotStatus } from "@/lib/data";
 
 export type PageId =
   | "command-center"
@@ -13,6 +13,7 @@ export type PageId =
   | "trade-plan"
   | "my-portfolio"
   | "stock-inspector"
+  | "notifications"
   | "performance-trust"
   | "advanced-research"
   | "admin-status";
@@ -21,6 +22,7 @@ type Props = {
   currentPage: PageId;
   onNavigate: (page: PageId) => void;
   isAdmin: boolean;
+  unread?: number;
   children: ReactNode;
 };
 
@@ -31,28 +33,22 @@ const navigation: { id: PageId; label: string; icon: typeof LayoutDashboard; adm
   { id: "my-portfolio", label: "Portfolio", icon: BriefcaseBusiness },
   { id: "stock-inspector", label: "Stocks", icon: Search },
   { id: "performance-trust", label: "Trust", icon: ShieldCheck },
+  { id: "advanced-research", label: "Research", icon: Activity },
   { id: "admin-status", label: "Admin Status", icon: Settings, adminOnly: true },
 ];
 
-function compareIsoDate(left?: string | null, right?: string | null) {
-  if (!left || !right) return null;
-  return left.localeCompare(right);
-}
-
-export function Layout({ currentPage, onNavigate, isAdmin, children }: Props) {
+export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }: Props) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, signOut } = useAuth();
   const eod = getEodRefreshStatus();
   const freshness = getExperimentManifest()?.data_freshness;
-  const refreshComparison = compareIsoDate(eod.resolved_date, freshness?.eod.expected_date);
-  const refreshCoversExpected = refreshComparison !== null && refreshComparison >= 0;
-  const daysBehind = refreshCoversExpected ? 0 : freshness?.eod.trading_days_behind;
-  const freshnessText = eod.resolved_date
-    ? daysBehind && daysBehind > 0
-      ? `Latest close ${eod.resolved_date} · ${daysBehind} market session${daysBehind === 1 ? "" : "s"} behind`
-      : `Latest close ${eod.resolved_date} · last completed session`
-    : "Latest close unavailable";
-  const dataCurrent = eod.status === "ok" && (!daysBehind || daysBehind <= 1);
+  const snapshot = getSnapshotStatus();
+  const observedDate = snapshot ? freshness?.eod.latest_date : eod.resolved_date;
+  const dataCurrent = Boolean(snapshot && freshness?.status === "fresh" && freshness.calendar_verification === "verified");
+  const freshnessStatus = snapshot ? freshness?.status ?? "unavailable" : "unverified baseline";
+  const freshnessText = observedDate
+    ? `Observed EOD ${observedDate} · freshness ${freshnessStatus.replaceAll("_", " ")}`
+    : "Observed EOD unavailable";
   const items = navigation.filter((item) => !item.adminOnly || isAdmin);
   const go = (page: PageId) => {
     onNavigate(page);
@@ -85,7 +81,7 @@ export function Layout({ currentPage, onNavigate, isAdmin, children }: Props) {
             <span className="grid h-8 w-8 place-items-center rounded-lg bg-blue-600 text-white"><Database size={16} /></span>
             <span><span className="block text-sm font-semibold leading-4 text-slate-900">Indian Factor Intelligence</span><span className="block text-[10px] text-slate-500">Nifty 200 Trading Assistant</span></span>
           </div>
-          <div className="flex items-center gap-2 text-right text-[11px] text-slate-500"><span className="hidden sm:inline">Monthly Positional Model</span><span className={`ml-2 h-2 w-2 rounded-full ${dataCurrent ? "bg-emerald-500" : "bg-amber-500"}`} /><span>{freshnessText}</span></div>
+          <div className="flex items-center gap-2 text-right text-[11px] text-slate-500"><span className="hidden sm:inline">Monthly Positional Model</span><span className={`ml-2 h-2 w-2 rounded-full ${dataCurrent ? "bg-emerald-500" : "bg-amber-500"}`} /><span>{freshnessText}</span><button aria-label={`Notifications, ${unread} unread`} className="flex items-center gap-1 rounded border p-2" onClick={()=>go("notifications")}><Bell size={16}/>{unread}</button></div>
         </header>
         <main className="min-h-[calc(100vh-112px)] px-4 py-6 sm:px-7 sm:py-8">{children}</main>
         <footer className="border-t border-slate-200 bg-white px-4 py-4 text-center text-[10px] text-slate-400">Indian Regime/Factor/Portfolio Intelligence Dashboard - Monthly model + daily execution overlay</footer>

@@ -3,7 +3,7 @@
 Daily NSE EOD refresh for the Indian Factor Intelligence dashboard.
 
 No mock data is generated. If official NSE/Nifty data is unavailable, the script
-records the failure and exits non-zero unless --allow-no-data is supplied.
+records the failure and exits non-zero.
 
 What it updates:
   - stock_prices_daily
@@ -23,6 +23,7 @@ import datetime as dt
 import io
 import json
 import math
+import os
 import sqlite3
 import sys
 import time
@@ -39,9 +40,9 @@ import universe as universe_policy
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
-DB_PATH = PROJECT_DIR / "data_input" / "processed_financial_data.sqlite"
-JSON_DIR = PROJECT_DIR / "public" / "data"
-RAW_DATA_DIR = PROJECT_DIR.parent.parent / "data"
+DB_PATH = Path(os.environ.get("PIPELINE_INPUT_DB", PROJECT_DIR / "data_input" / "processed_financial_data.sqlite"))
+JSON_DIR = Path(os.environ.get("PIPELINE_OUTPUT_DIR", PROJECT_DIR)) / "public" / "data"
+RAW_DATA_DIR = Path(os.environ.get("PIPELINE_OUTPUT_DIR", PROJECT_DIR.parent.parent / "data"))
 RAW_EOD_DIR = RAW_DATA_DIR / "Daily EOD Refresh"
 STATUS_PATH = JSON_DIR / "eod_refresh_status.json"
 
@@ -732,7 +733,7 @@ def main() -> int:
     parser.add_argument("--date", default=dt.date.today().isoformat(), help="Target EOD date, YYYY-MM-DD")
     parser.add_argument("--lookback-days", type=int, default=7, help="Look back for latest available trading day")
     parser.add_argument("--baseline-eod", default="2026-09-23", help="Existing DB baseline EOD date used to avoid double-counting old monthly volume")
-    parser.add_argument("--allow-no-data", action="store_true", help="Write failure status but exit 0 when no EOD data is found")
+    parser.add_argument("--allow-no-data", action="store_true", help="Deprecated compatibility flag; retrieval failures still exit nonzero")
     parser.add_argument("--sleep", type=float, default=0.4)
     args = parser.parse_args()
 
@@ -740,6 +741,7 @@ def main() -> int:
     requested = parse_date(args.date)
     baseline = parse_date(args.baseline_eod) if args.baseline_eod else None
     run_id = started.strftime("%Y%m%dT%H%M%SZ")
+    JSON_DIR.mkdir(parents=True, exist_ok=True)
     previous_success = read_status()
     if not previous_success or previous_success.get("status") != "ok" or not previous_success.get("resolved_date"):
         previous_success = None
@@ -762,30 +764,18 @@ def main() -> int:
     if not DB_PATH.exists():
         status.update({"status": "failed", "message": f"Database not found: {DB_PATH}", "finished_at": dt.datetime.now(dt.timezone.utc).isoformat()})
         write_status(status)
-        return 0 if args.allow_no_data else 1
+        return 1
 
     conn = sqlite3.connect(DB_PATH)
     ensure_tables(conn)
+    previous = conn.execute("SELECT max(resolved_date) FROM eod_refresh_runs WHERE status='ok'").fetchone()[0]
+    status["last_successful_session"] = previous or (previous_success or {}).get("resolved_date")
     try:
         stocks_df, resolved_date, source = download_latest_stock_eod(conn, requested, args.lookback_days, args.sleep)
         if stocks_df.empty or resolved_date is None:
             no_data_message = f"No NSE EOD bhavcopy found. Attempts: {source}"
-            if previous_success:
-                status.update(previous_success)
-                status.update({
-                    "last_attempted_run_id": run_id,
-                    "last_attempted_date": requested.isoformat(),
-                    "last_attempted_status": "no_data",
-                    "last_attempted_message": no_data_message,
-                    "message": (
-                        f"Preserved last successful EOD {previous_success.get('resolved_date')} because the latest "
-                        f"attempt found no new NSE bhavcopy."
-                    ),
-                    "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-                })
-            else:
-                status.update({"status": "no_data", "message": no_data_message})
-            return_code = 0 if args.allow_no_data else 2
+            status.update({"status": "no_data", "message": no_data_message})
+            return_code = 2
         else:
             stock_rows = upsert_dataframe(conn, "stock_prices_daily", stocks_df, ["date", "symbol"])
             index_df = refresh_market_index_daily(conn, resolved_date)
@@ -795,6 +785,7 @@ def main() -> int:
             regime_rows = refresh_regime_features(conn, resolved_date)
             status.update({
                 "status": "ok",
+                "last_successful_session": max(status["last_successful_session"] or "", resolved_date.isoformat()),
                 "resolved_date": resolved_date.isoformat(),
                 "stock_rows": stock_rows,
                 "index_rows": len(index_df),
@@ -806,7 +797,8 @@ def main() -> int:
             })
             return_code = 0
     except Exception as exc:
-        status.update({"status": "failed", "message": f"{type(exc).__name__}: {exc}"})
+        conn.rollback()
+        status.update({"status": "failed", "message": f"Refresh processing failed ({type(exc).__name__})"})
         return_code = 1
     finally:
         finished = dt.datetime.now(dt.timezone.utc)

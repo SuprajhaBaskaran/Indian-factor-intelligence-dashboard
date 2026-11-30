@@ -50,11 +50,11 @@ export function AllocationPage() {
     color: "#f59e0b",
   }));
 
-  const redundancyData = allocations.map((a) => ({
+  const redundancyData = allocations.flatMap((a) => a.redundancy_score == null ? [] : [{
     label: a.month,
     value: a.redundancy_score,
     color: "#8b5cf6",
-  }));
+  }]);
 
   return (
     <div className="space-y-6">
@@ -72,7 +72,7 @@ export function AllocationPage() {
           value={latest ? formatPercent(latest.expected_return) : "—"}
           subvalue="Monthly forecast"
           icon={<TrendingUp className="w-5 h-5" />}
-          color={latest && latest.expected_return >= 0 ? "green" : "red"}
+          color={latest?.expected_return == null ? "slate" : latest.expected_return >= 0 ? "green" : "red"}
         />
         <StatCard
           label="Latest Expected Risk"

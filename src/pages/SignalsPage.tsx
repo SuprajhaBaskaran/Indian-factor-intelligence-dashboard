@@ -274,7 +274,7 @@ function SignalPriceChart({
 
   const priceRows = prices.map((p) => ({
     month: p.month.slice(0, 7),
-    close: Number(p.adjusted_close || p.close || 0),
+    close: Number(p.close ?? NaN),
   })).filter((p) => Number.isFinite(p.close) && p.close > 0);
 
   if (!priceRows.length) {
@@ -312,7 +312,7 @@ function SignalPriceChart({
     <div className="w-full overflow-x-auto">
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto min-w-[760px]" preserveAspectRatio="xMidYMid meet">
         <rect x={0} y={0} width={width} height={height} rx={10} fill="#ffffff" />
-        <text x={pad.left} y={22} className="fill-slate-900 text-[15px] font-bold">{symbol} Signal Chart</text>
+        <text x={pad.left} y={22} className="fill-slate-900 text-[15px] font-bold">{symbol} Monthly Close and Signals</text>
         <text x={width - pad.right} y={22} textAnchor="end" className="fill-slate-500 text-[12px]">{firstMonth} to {lastMonth}</text>
 
         {yTickValues.map((v, i) => {

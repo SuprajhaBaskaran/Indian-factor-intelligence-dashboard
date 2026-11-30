@@ -13,6 +13,8 @@
 import { supabase, isSupabaseConfigured } from "./supabase";
 import { useAuth } from "./auth";
 import { useMemo } from "react";
+import { commitPortfolio, commitProposal, readPortfolio, type PortfolioRpc } from "./portfolioPersistence";
+import type { evaluatePortfolio } from "./portfolioEngine";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -108,28 +110,23 @@ export function useUserData() {
     return [];
   };
 
-  const saveHoldings = async (holdings: UserHolding[]): Promise<void> => {
+  const rpc: PortfolioRpc = (name,payload) => supabase!.rpc(name,payload);
+  const getPortfolioState = async () => {
     requireBackend();
-    if (supabase && userId) {
-      const portfolioId = await getDefaultPortfolioId(userId);
-      // Delete existing holdings for this portfolio.
-      const { error: deleteError } = await supabase.from("portfolio_holdings").delete().eq("portfolio_id", portfolioId);
-      if (deleteError) throw deleteError;
-      // Insert new holdings.
-      const rows = holdings
-        .filter((h) => h.quantity > 0)
-        .map((h) => ({
-          portfolio_id: portfolioId,
-          symbol: h.symbol,
-          quantity: h.quantity,
-          avg_price: h.avgPrice || null,
-        }));
-      if (rows.length > 0) {
-        const { error } = await supabase.from("portfolio_holdings").upsert(rows, { onConflict: "portfolio_id,symbol" });
-        if (error) throw error;
-      }
-      return;
-    }
+    const id = await getDefaultPortfolioId(userId!);
+    const state = await readPortfolio(rpc, id, async () => {
+      const [holdings,cash] = await Promise.all([getHoldings(),getCash()]);
+      return {holdings,cash};
+    });
+    return {...state,portfolioId:id};
+  };
+  const savePortfolio = async (holdings: UserHolding[], cash: number, version: number|null) => {
+    requireBackend();
+    return commitPortfolio(rpc, await getDefaultPortfolioId(userId!), holdings, cash, version);
+  };
+  const saveHoldings = async (holdings: UserHolding[], state?: {cash:number;version:number|null}) => {
+    if (!state) throw new Error("Load the versioned portfolio before replacing holdings.");
+    await savePortfolio(holdings,state.cash,state.version);
   };
 
   // ── Cash ────────────────────────────────────────────────────────────────
@@ -148,31 +145,23 @@ export function useUserData() {
     return 0;
   };
 
-  const saveCash = async (amount: number): Promise<void> => {
-    requireBackend();
-    if (supabase && userId) {
-      const portfolioId = await getDefaultPortfolioId(userId);
-      const { error } = await supabase
-        .from("cash_balances")
-        .upsert({ portfolio_id: portfolioId, amount }, { onConflict: "portfolio_id" });
-      if (error) throw error;
-      return;
-    }
-  };
-
   // ── Watchlist ───────────────────────────────────────────────────────────
 
 interface WatchlistItemRow {
   symbol: string;
 }
 
-  const getWatchlist = async (): Promise<WatchlistItem[]> => {
+  const getWatchlist = async (create = true): Promise<WatchlistItem[]> => {
     requireBackend();
     if (supabase && userId) {
+      const existing = create ? null : await supabase.from("watchlists").select("id").eq("user_id",userId).limit(1);
+      if (existing?.error) throw existing.error;
+      const id = create ? await getDefaultWatchlistId(userId) : existing?.data?.[0]?.id;
+      if (!id) return [];
       const { data, error } = await supabase
         .from("watchlist_items")
         .select("symbol")
-        .eq("watchlist_id", await getDefaultWatchlistId(userId));
+        .eq("watchlist_id", id);
       if (error) throw error;
       return (data || []).map((r: WatchlistItemRow) => ({ symbol: r.symbol }));
     }
@@ -181,20 +170,10 @@ interface WatchlistItemRow {
 
   const saveWatchlist = async (items: WatchlistItem[]): Promise<void> => {
     requireBackend();
-    if (supabase && userId) {
-      const watchlistId = await getDefaultWatchlistId(userId);
-      const { error: deleteError } = await supabase.from("watchlist_items").delete().eq("watchlist_id", watchlistId);
-      if (deleteError) throw deleteError;
-      const rows = items.map((item) => ({
-        watchlist_id: watchlistId,
-        symbol: item.symbol,
-      }));
-      if (rows.length > 0) {
-        const { error } = await supabase.from("watchlist_items").insert(rows);
-        if (error) throw error;
-      }
-      return;
-    }
+    const symbols = [...new Set(items.map(item=>item.symbol.trim().toUpperCase()))];
+    if (symbols.some(symbol=>!/^[A-Z0-9][A-Z0-9&-]{0,29}$/.test(symbol))) throw new Error("Invalid watchlist symbol.");
+    const {error} = await rpc("replace_watchlist_v3", {p_watchlist:await getDefaultWatchlistId(userId!),p_symbols:symbols});
+    if (error) throw new Error("Watchlist was not saved. The transactional interface is required.");
   };
 
   // ── Preferences ─────────────────────────────────────────────────────────
@@ -270,45 +249,9 @@ interface WatchlistItemRow {
     return [];
   };
 
-  const saveTradePlan = async (plan: Omit<TradePlanRecord, "id">): Promise<string> => {
+  const saveTradePlan = async (assessment: ReturnType<typeof evaluatePortfolio>, idempotencyKey: string) => {
     requireBackend();
-    if (supabase && userId) {
-      const { data: latestRun, error: runError } = await supabase
-        .from("model_runs")
-        .select("id")
-        .order("signal_date", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (runError) throw runError;
-      const { data, error } = await supabase
-        .from("trade_plans")
-        .insert({
-          user_id: userId,
-          model_run_id: latestRun?.id || null,
-          action: plan.action,
-          status: plan.status,
-          signal_date: plan.signalDate,
-        })
-        .select("id")
-        .single();
-      if (error || !data) throw new Error("Could not save trade plan");
-      const planId = (data as TradePlanRow).id;
-      const items = plan.items.map((item) => ({
-        trade_plan_id: planId,
-        symbol: item.symbol,
-        current_quantity: item.currentQuantity,
-        target_quantity: item.targetQuantity,
-        executable_quantity: item.executableQuantity,
-        action: item.action,
-        reason: item.reason,
-      }));
-      if (items.length > 0) {
-        const { error: itemError } = await supabase.from("trade_plan_items").insert(items);
-        if (itemError) throw itemError;
-      }
-      return planId;
-    }
-    throw new Error("Trade plan could not be saved.");
+    return commitProposal(rpc,await getDefaultPortfolioId(userId!),assessment,idempotencyKey);
   };
 
   // The callbacks close over the authenticated user's ID. Keep the API stable
@@ -317,7 +260,8 @@ interface WatchlistItemRow {
     getHoldings,
     saveHoldings,
     getCash,
-    saveCash,
+    getPortfolioState,
+    savePortfolio,
     getWatchlist,
     saveWatchlist,
     getPreferences,

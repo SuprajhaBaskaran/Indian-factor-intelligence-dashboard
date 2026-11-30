@@ -118,7 +118,7 @@ def assess_survivorship(pit: dict, db_symbols: set[str], backtest_months=None) -
         "db_symbols": len(db_symbols),
         "db_symbols_trading_at_archive_start": len(db_symbols & at_start),
         "db_symbols_not_yet_listed_at_archive_start": len(late),
-        "db_symbols_not_yet_listed_examples": dict(list(late.items())[:15]),
+        "db_symbols_not_yet_listed_examples": dict(sorted(late.items())[:15]),
         "examples_of_excluded_names": sorted(stopped_absent)[:20],
         "backtest_months_gated": covered,
         "backtest_months_ungated": uncovered,

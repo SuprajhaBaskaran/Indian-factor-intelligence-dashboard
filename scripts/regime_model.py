@@ -17,7 +17,7 @@ dashboard output:
    Gaussian mixture's `predict_proba` on the very rows it was trained on. With
    5 full-covariance components over ~25 standardised features that is 115 free
    parameters fitted to 153 monthly observations, so it memorised the sample and
-   reported confidence 1.0 for 143 of 153 months. `fit_and_score` below reports
+   reported confidence 1.0 for 143 of 153 months. `walk_forward` below reports
    a walk-forward, out-of-sample probability instead, and the number of free
    parameters is kept proportionate to the sample.
 """
@@ -70,223 +70,142 @@ def spherical_param_count(k: int, d: int) -> int:
 MIN_FEATURE_COVERAGE = 0.10
 
 
-def select_feature_columns(columns, rows):
-    """Pick usable numeric market features, dropping artifacts and constants.
+def finite(value):
+    try:
+        return value is not None and np.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
 
-    Three tests, in increasing strictness: the feature must not be a known
-    data artifact, must vary over the sample, and must be observed in at least
-    `MIN_FEATURE_COVERAGE` of months. The coverage test is what stops a
-    single stray observation from being forward-filled into a synthetic
-    constant.
+
+def preprocess_fold(rows, t):
+    """Use training-only eligibility and scale, forward-filling from the past.
+
+    Withhold leading incomplete rows. A feature must be observed at least
+    twice and vary in the training prefix.
     """
-    available = [c for c in MARKET_FEATURE_COLUMNS if c in columns]
-    if not available:
-        # Fall back to any numeric column that is not a known data artifact.
-        available = [c for c in columns if c not in DATA_ARTIFACT_COLUMNS]
-
-    kept = []
-    total = len(rows) or 1
-    for c in available:
-        vals = [r.get(c) for r in rows]
-        numeric = [float(v) for v in vals if v is not None]
-        if not numeric:
+    columns = []
+    filled = []
+    for name in MARKET_FEATURE_COLUMNS:
+        raw = [row.get(name) for row in rows[:t + 1]]
+        observed = [float(v) for v in raw[:-1] if finite(v)]
+        if len(observed) < max(2, t * MIN_FEATURE_COVERAGE) or min(observed) == max(observed):
             continue
-        if len(numeric) / total < MIN_FEATURE_COVERAGE:
+        last = np.nan
+        series = []
+        for value in raw:
+            if finite(value):
+                last = float(value)
+            series.append(last)
+        columns.append(name)
+        filled.append(series)
+    if not columns:
+        return None
+    matrix = np.asarray(filled).T
+    indices = np.flatnonzero(np.isfinite(matrix[:-1]).all(axis=1))
+    if not len(indices) or not np.isfinite(matrix[-1]).all():
+        return None
+    train = matrix[indices]
+    scale = train.std(axis=0)
+    keep = scale > 0
+    if not keep.any():
+        return None
+    mean = train.mean(axis=0)[keep]
+    names = [name for name, kept in zip(columns, keep) if kept]
+    return names, indices, (train[:, keep] - mean) / scale[keep], (matrix[-1, keep] - mean) / scale[keep]
+
+
+def align_components(indices, raw_labels, history, count):
+    overlap = np.zeros((count, count), dtype=int)
+    for index, raw in zip(indices, raw_labels):
+        if index in history:
+            overlap[raw, history[index]] += 1
+    raw_ids, stable_ids = linear_sum_assignment(-overlap)
+    permutation = np.empty(count, dtype=int)
+    permutation[raw_ids] = stable_ids
+    return permutation
+
+
+def economic_labels(rows, indices, assignments, count):
+    """Freeze semantics at the first eligible fit. Unsupported roles stay null."""
+    def average(slot, feature):
+        values = [float(rows[i][feature]) for i, c in zip(indices, assignments)
+                  if c == slot and finite(rows[i].get(feature))]
+        return float(np.mean(values)) if values else None
+
+    remaining = set(range(count))
+    names = {}
+
+    def claim(label, feature, highest):
+        values = [(average(slot, feature), slot) for slot in sorted(remaining)]
+        values = [(value, slot) for value, slot in values if value is not None]
+        if values:
+            _, slot = sorted(values, key=lambda pair: ((-1 if highest else 1) * pair[0], pair[1]))[0]
+            names[slot] = label
+            remaining.remove(slot)
+
+    if count >= 4:
+        claim("High Volatility / Risk-Off", "realized_volatility", True)
+    claim("Bear / Stress", "nifty_12m_return", False)
+    claim("Bull / Expansion", "nifty_12m_return", True)
+    if len(remaining) >= 2:
+        claim("Recovery", "nifty_3m_return", True)
+    if remaining and names:
+        names[min(remaining)] = "Sideways / Neutral"
+    return names
+
+
+def walk_forward(rows, min_train=60, n_clusters=5, seed=42):
+    results = [None] * len(rows)
+    history = {}
+    names = None
+    for t in range(min_train, len(rows)):
+        fold = preprocess_fold(rows, t)
+        if fold is None:
             continue
-        if len(set(numeric)) <= 1:
-            continue  # constant: no information
-        kept.append(c)
-    return kept
+        features, indices, train, held_out = fold
+        if len(indices) < max(min_train, n_clusters):
+            continue
+        model = GaussianMixture(n_components=n_clusters, covariance_type="spherical",
+                                random_state=seed, max_iter=300, reg_covar=1e-4)
+        model.fit(train)
+        raw_labels = model.predict(train)
+        permutation = align_components(indices, raw_labels, history, n_clusters)
+        stable_labels = permutation[raw_labels]
+        if names is None:
+            names = economic_labels(rows, indices, stable_labels, n_clusters)
+        for index, stable in zip(indices, stable_labels):
+            history.setdefault(int(index), int(stable))
+        posterior = model.predict_proba(held_out.reshape(1, -1))[0][np.argsort(permutation)]
+        stable_id = int(np.argmax(posterior))
+        history[t] = stable_id
+        assert np.isclose(posterior.sum(), 1)
+        results[t] = {
+            "stable_id": stable_id, "posterior": posterior.tolist(), "names": names,
+            "features": features, "training_start": rows[int(indices[0])]["month"],
+            "training_end": rows[int(indices[-1])]["month"], "training_observations": len(indices),
+        }
+    return results
 
 
-def build_matrix(rows, feature_cols):
-    """Standardise the chosen features over the full sample.
+def cluster_separation(outcomes, labels):
+    """One-way ANOVA, exploratory only. Assumes independent, homoskedastic errors."""
+    from scipy.stats import f_oneway
 
-    Missing values are forward/backward filled along time so a gap in a macro
-    series does not silently become a zero, which would read as a real
-    observation. A value that is still missing after filling becomes 0 only
-    after standardisation, and the column is listed in `constant_columns` if it
-    turns out to carry no variance.
-    """
-    raw = np.array(
-        [[r.get(c) for c in feature_cols] for r in rows], dtype=object
-    )
-    # Forward then backward fill along the time axis.
-    for j in range(raw.shape[1]):
-        col = raw[:, j]
-        last = None
-        for i in range(len(col)):
-            if col[i] is not None:
-                last = float(col[i])
-            elif last is not None:
-                col[i] = last
-        nxt = None
-        for i in range(len(col) - 1, -1, -1):
-            if col[i] is not None:
-                nxt = float(col[i])
-            elif nxt is not None:
-                col[i] = nxt
-        filled = [0.0 if v is None else float(v) for v in col]
-        raw[:, j] = filled
-
-    X = np.asarray(raw, dtype=float)
-    mean = X.mean(axis=0)
-    std = X.std(axis=0)
-    # A feature that never varies carries no information and would divide by
-    # zero during standardisation, so it is neutralised here and reported back
-    # to the caller.
-    constant = [feature_cols[j] for j in range(X.shape[1]) if std[j] == 0]
-    safe = np.where(std == 0, 1.0, std)
-    return (X - mean) / safe, constant
-
-
-def fit_and_score(X, n_clusters=5, min_train=60, random_state=42, align=True):
-    """Walk-forward fit, returning out-of-sample probabilities per month.
-
-    For each month t the mixture is fitted on months [0, t) and asked to score
-    month t, so the reported confidence is a genuine forecast of an unseen
-    month rather than a restatement of the training data.
-
-    Cluster identity
-    ----------------
-    Each refit re-indexes its components arbitrarily: component 1 in the 2019
-    fit is not the same region of feature space as component 1 in the 2026 fit.
-    Measured on this dataset the per-index mean 12-month return moved by up to
-    3.8 z-score units across refits, so treating the index as a stable regime id
-    would label months by whichever component happened to land on that index.
-
-    With `align=True` each refit's components are matched to the previous
-    refit's by maximum overlap of the months they assign, and the probability
-    vector is permuted into that consistent ordering. Component k then denotes
-    the same regime across the whole scored window.
-
-    Returns (labels, probabilities, first_scored_index); elements are None for
-    warm-up months.
-    """
-
-    n_months = X.shape[0]
-    labels: list[int | None] = [None] * n_months
-    probs: list[np.ndarray | None] = [None] * n_months
-
-    # Spherical covariance: roughly a fifth of the free parameters of a full
-    # covariance, which is what makes a 5-component fit defensible on ~150
-    # monthly observations.
-    def make():
-        return GaussianMixture(
-            n_components=n_clusters,
-            covariance_type="spherical",
-            random_state=random_state,
-            max_iter=300,
-            reg_covar=1e-4,
-        )
-
-    # permutation[c] = the stable slot that this fit's component c maps onto.
-    permutation = np.arange(n_clusters)
-    # Stable-slot assignment for the months already processed, so the next
-    # refit can align its components against them.
-    prev_assign: np.ndarray | None = None
-
-    for t in range(min_train, n_months):
-        gmm = make()
-        gmm.fit(X[:t])
-        train_labels = gmm.predict(X[:t])
-        p = gmm.predict_proba(X[t : t + 1])[0]
-
-        if align and prev_assign is not None:
-            # Compare on the months both fits have seen. `train_labels` spans
-            # [0, t) while `prev_assign` spans [0, seen), so align on the
-            # overlap rather than indexing mismatched arrays.
-            common = min(len(prev_assign), len(train_labels))
-            new_labels = train_labels[:common]
-            old_slots = prev_assign[:common]
-            overlap = np.zeros((n_clusters, n_clusters), dtype=float)
-            for c in range(n_clusters):
-                for s in range(n_clusters):
-                    overlap[c, s] = np.sum((new_labels == c) & (old_slots == s))
-            rows, cols = linear_sum_assignment(-overlap)
-            new_perm = np.empty(n_clusters, dtype=int)
-            new_perm[rows] = cols
-            permutation = new_perm
-            # Move each component's probability into its stable slot.
-            # inverse[slot] = the component that owns that slot.
-            inverse = np.empty(n_clusters, dtype=int)
-            inverse[permutation] = np.arange(n_clusters)
-            p = p[inverse]
-
-        labels[t] = int(np.argmax(p))
-        probs[t] = p
-        # Record this fit's assignments, in stable slot order, for the next
-        # refit to align against. Scored months plus the training window.
-        slots = np.array([permutation[c] for c in train_labels])
-        if prev_assign is None:
-            prev_assign = slots
-        else:
-            # Month t is newly scored; append its slot.
-            prev_assign = np.concatenate(
-                [prev_assign, np.array([permutation[labels[t]]])]
-            )
-
-    first = min_train if n_months > min_train else n_months
-    return labels, probs, first
-
-
-def cluster_separation(forward_returns, labels):
-    """Do the clusters actually differ in realised forward returns?
-
-    The regime names are assigned by a labelling convention (ordering clusters
-    on trailing return), so it is worth checking whether the clusters separate
-    subsequent returns at all. A one-way ANOVA gives F; the 5% critical value
-    for 4 and ~87 degrees of freedom is about 2.5.
-
-    Returns None when there are too few observations to test, rather than
-    reporting a number that cannot mean anything.
-    """
-    values = np.asarray(forward_returns, dtype=float)
-    lab = np.asarray(labels)
-    mask = np.isfinite(values)
-    values, lab = values[mask], lab[mask]
-
-    groups = [values[lab == c] for c in np.unique(lab)]
-    groups = [g for g in groups if len(g) >= 3]
-    n_groups = len(groups)
-    n = len(values)
-    if n_groups < 2 or n <= n_groups:
-        return None
-
-    grand = float(values.mean())
-    ss_between = float(sum(len(g) * (g.mean() - grand) ** 2 for g in groups))
-    ss_within = float(sum(((g - g.mean()) ** 2).sum() for g in groups))
-    if ss_within <= 0:
-        return None
-    f_stat = (ss_between / (n_groups - 1)) / (ss_within / (n - n_groups))
-    # Approximate 5% critical value; exact for these degrees of freedom.
-    return {
-        "f_statistic": round(float(f_stat), 3),
-        "f_critical_approx": 2.5,
-        "groups": n_groups,
-        "observations": n,
-        "clusters_separate_returns": bool(f_stat > 2.5),
-    }
-
-
-def label_clusters(X, labels, n_clusters):
-    """Assign regime names by ordering clusters on trailing return and volatility.
-
-    The same ordering the pipeline has always used, kept explicit and based on
-    economically meaningful features rather than positional column order.
-    """
-    chars = {}
-    ret_idx = MARKET_FEATURE_COLUMNS.index("nifty_12m_return") if "nifty_12m_return" in MARKET_FEATURE_COLUMNS else 0
-    vol_idx = MARKET_FEATURE_COLUMNS.index("realized_volatility") if "realized_volatility" in MARKET_FEATURE_COLUMNS else 1
-
-    for i in range(n_clusters):
-        mask = np.array([l == i for l in labels if l is not None], dtype=bool)
-        if mask.any():
-            chars[i] = {
-                "mean_ret": float(np.mean(X[mask, ret_idx])),
-                "mean_vol": float(np.mean(X[mask, vol_idx])),
-                "count": int(mask.sum()),
-            }
-        else:
-            chars[i] = {"mean_ret": 0.0, "mean_vol": 0.0, "count": 0}
-    return chars
+    groups = {}
+    for outcome, label in zip(outcomes, labels):
+        if label is not None and finite(outcome):
+            groups.setdefault(label, []).append(float(outcome))
+    groups = {label: values for label, values in groups.items() if len(values) >= 2}
+    sample = sum(map(len, groups.values()))
+    if len(groups) < 2:
+        return {"available": False, "reason": "Fewer than two groups with two verified outcomes",
+                "observations": sample, "group_counts": {str(k): len(v) for k, v in groups.items()}}
+    statistic, p_value = f_oneway(*groups.values())
+    if not finite(statistic) or not finite(p_value):
+        return {"available": False, "reason": "Degenerate ANOVA", "observations": sample}
+    return {"available": True, "observations": sample, "groups": len(groups),
+            "group_counts": {str(k): len(v) for k, v in groups.items()},
+            "f_statistic": float(statistic), "p_value": float(p_value),
+            "df_between": len(groups) - 1, "df_within": sample - len(groups),
+            "clusters_separate_returns": bool(p_value < 0.05),
+            "limitation": "Exploratory ANOVA assumes independence and equal variance; no predictive calibration."}

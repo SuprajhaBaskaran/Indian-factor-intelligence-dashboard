@@ -2,174 +2,74 @@ name: Daily EOD Refresh
 run-name: Daily EOD Refresh - ${{ github.event_name }}
 
 on:
-  # Runs after Indian market close. GitHub cron uses UTC, so 14:30 UTC is
-  # 20:00 IST. That gives NSE EOD files time to appear before the pipeline
-  # checks freshness and publishes the updated dashboard data.
   schedule:
     - cron: "30 14 * * 1-5"
   workflow_dispatch:
-  # Optional external trigger kept for future cron-job.org or backend calls.
   repository_dispatch:
     types: [daily-eod-refresh]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: daily-eod-refresh
+  group: daily-eod-production
   cancel-in-progress: false
 
 jobs:
   refresh:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
+    env:
+      NEWS_REPLAY: "0"
     steps:
-      - name: Show trigger context
-        run: |
-          echo "event_name=${{ github.event_name }}"
-          echo "repository_dispatch_action=${{ github.event.action }}"
-          echo "ref=${{ github.ref }}"
-          echo "sha=${{ github.sha }}"
-          date -u
-          echo "NOTE: if event_name is 'schedule' this is the automatic run."
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
-
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
-
-      # --allow-no-data lets a failed fetch exit 0 so the pipeline still runs.
-      # The exit code is therefore not evidence of success, and the next step
-      # is what actually decides whether the data moved. Do not read this
-      # step's green tick as "the refresh worked".
-      - name: Run EOD refresh
-        run: python scripts/daily_eod_refresh.py --allow-no-data
-
-      - name: Show refresh status
-        run: cat public/data/eod_refresh_status.json
-
-      # The real gate. Compares the newest close against the last trading day
-      # and fails the job if the data is behind, so a stalled refresh is
-      # visible on the Actions page instead of quietly committing stale numbers.
-      - name: Verify the data actually advanced
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: pip install -r requirements.txt
+      - name: Stage database and prior finalized decisions
         run: |
-          set +e
-          python scripts/verify_data.py --strict
-          code=$?
-          set -e
-          if [ $code -ne 0 ]; then
-            echo "::warning::Data is not current (verify_data.py exit $code). The pipeline will still run and publish, but current-month figures are stale. See the report above."
-          fi
-          # Stale (2) fails the job; degraded (1) warns. Publishing a stale
-          # dashboard is worse than a red X, because nobody checks a green tick.
-          if [ $code -eq 2 ]; then
-            echo "::error::EOD data is stale by more than 3 trading days. Refusing to publish."
-            exit 2
-          fi
-
-      - name: Run LangGraph pipeline
-        run: python scripts/run_langgraph_pipeline.py
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          # Fetch fresh news on the scheduled run. Set to 1 to replay the
-          # stored snapshot instead, for a byte-exact re-run.
-          NEWS_REPLAY: "0"
-
-      # Informational only. It must never fail the job, because failing here
-      # skips the commit below and the whole day's work is thrown away.
-      #
-      # It did exactly that on 2026-09-29: verify_data.py exits 1 when the data
-      # is merely one trading day behind, which is the NORMAL state at 18:00
-      # IST because NSE publishes bhavcopy after that. A bare call here failed
-      # the step, skipped the commit, and published nothing -- while the run
-      # above it had succeeded and written correct output to the workspace.
-      #
-      # Gating belongs in the earlier step, before anything is generated. This
-      # one only reports, so its exit code is discarded.
-      - name: Re-verify after the pipeline
+          scratch="$RUNNER_TEMP/dashboard"
+          mkdir -p "$scratch/public/data"
+          cp data_input/processed_financial_data.sqlite "$scratch/staged.sqlite"
+          echo "PIPELINE_INPUT_DB=$scratch/staged.sqlite" >> "$GITHUB_ENV"
+          echo "PIPELINE_OUTPUT_DIR=$scratch" >> "$GITHUB_ENV"
+          python scripts/snapshot_publication.py --seed-history --public-root public/data --staging "$scratch/public/data"
+      - name: Refresh isolated database
+        run: python scripts/daily_eod_refresh.py
+      - name: Freeze cutoff and generate
         run: |
-          set +e
-          python scripts/verify_data.py
-          code=$?
-          set -e
-          if [ $code -ne 0 ]; then
-            echo "::warning::Post-pipeline freshness check exited $code (1 = behind, 2 = stale). Reported for the record; the commit below still runs."
-          else
-            echo "Data is current after the pipeline run."
-          fi
-          exit 0
-
-      # Contract tests over the artifacts this run just produced. These are the
-      # gate that was missing when four JSON exports shipped as hundreds of rows
-      # of nulls and survived a full pipeline rewrite: nothing asserted that a
-      # published column had values, or that the reported CAGR still matched the
-      # return series beside it. Placed before the commit so a contract failure
-      # blocks publishing rather than being noticed afterwards.
-      #
-      # Unlike the freshness checks above, this one is a hard gate. A stale
-      # dashboard is a known, labelled condition; a broken contract is a defect.
-      - name: Contract tests on published artifacts
-        run: python scripts/test_dashboard_contracts.py
-
-      - name: Frontend typecheck, lint and build
+          export PIPELINE_AS_OF="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python scripts/run_langgraph_pipeline.py
+          python scripts/test_dashboard_contracts.py
+      - name: Validate and stage immutable snapshot
+        run: |
+          python scripts/snapshot_publication.py --require-refresh --staging "$PIPELINE_OUTPUT_DIR/public/data"             --baseline public/data --public-root public/data --database "$PIPELINE_INPUT_DB" --code-revision "$GITHUB_SHA"
+      - name: Check dashboard build
         run: |
           npm ci
           npm run typecheck
           npm run lint
           npm run build
-
-      - name: Commit updated data snapshot
+      - name: Publish snapshot and database in one Git commit
         run: |
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || { echo "Source changed; regenerate from new revision"; exit 1; }
+          cp "$PIPELINE_INPUT_DB" data_input/processed_financial_data.sqlite
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data data_input/processed_financial_data.sqlite
-          if git diff --cached --quiet; then
-            echo "No data changes to commit."
-            exit 0
-          fi
-          git commit -m "Update daily EOD data snapshot"
-          # `concurrency` serialises runs, so a conflict is unlikely, but a
-          # manual dispatch landing mid-run would produce a non-fast-forward
-          # and silently discard a full day of work. Rebase once and retry.
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              echo "Pushed on attempt $attempt."
-              exit 0
-            fi
-            echo "Push failed (attempt $attempt); rebasing onto origin/main."
-            git pull --rebase --autostash origin main || true
-          done
-          echo "::error::Could not push after 3 attempts. The pipeline ran and produced correct output, but it is not on the remote."
-          exit 1
-
-      # If the refresh is regularly failing, one red run is easy to miss among
-      # a wall of green ones. This posts the reason to the run summary.
-      - name: Summarise for the run page
+          git add public/data/snapshots public/data/snapshot-pointer.json data_input/processed_financial_data.sqlite
+          git commit -m "Publish validated EOD snapshot"
+          git push origin HEAD:refs/heads/main
+      - name: Report staged attempt status
         if: always()
         run: |
-          {
-            echo "### Daily EOD refresh"
-            echo ""
-            echo "| Field | Value |"
-            echo "|---|---|"
-            python - <<'PY'
-          import json, pathlib
-          p = pathlib.Path("public/data/eod_refresh_status.json")
-          if p.exists():
-              d = json.loads(p.read_text())
-              for k in ("status", "requested_date", "resolved_date",
-                        "stock_rows", "index_rows", "message", "finished_at"):
-                  if d.get(k) is not None:
-                      print(f"| {k} | {d[k]} |")
-          else:
-              print("| status | no status file written |")
-          PY
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PIPELINE_OUTPUT_DIR" ] && [ -f "$PIPELINE_OUTPUT_DIR/public/data/eod_refresh_status.json" ]; then
+            python -c 'import json,os,pathlib; d=json.loads((pathlib.Path(os.environ["PIPELINE_OUTPUT_DIR"])/"public/data/eod_refresh_status.json").read_text()); print({k:d.get(k) for k in ("status","resolved_date","last_successful_session","stock_rows","index_rows")})'
+          fi

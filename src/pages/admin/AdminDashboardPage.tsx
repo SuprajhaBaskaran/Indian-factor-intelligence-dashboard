@@ -38,7 +38,7 @@ export function AdminDashboardPage() {
           label="Data Freshness"
           value={manifest?.data_freshness?.status || "Unavailable"}
           subvalue={manifest?.data_freshness?.eod?.latest_date || "Freshness date unavailable"}
-          color={manifest?.data_freshness?.status === "current" ? "green" : "amber"}
+          color={manifest?.data_freshness?.status === "fresh" ? "green" : "amber"}
         />
       </div>
 

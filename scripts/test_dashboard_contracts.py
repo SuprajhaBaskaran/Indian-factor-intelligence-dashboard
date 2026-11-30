@@ -25,7 +25,7 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DATA = os.path.join(ROOT, "public", "data")
+DATA = os.path.join(os.environ.get("PIPELINE_OUTPUT_DIR", ROOT), "public", "data")
 
 
 def load(name):
@@ -36,6 +36,11 @@ def load(name):
 def _rows(name):
     d = load(name)
     return d if isinstance(d, list) else []
+
+
+def chronological_coverage():
+    path = os.path.join(DATA, "backtest_chronological_coverage.json")
+    return load("backtest_chronological_coverage") if os.path.exists(path) else None
 
 
 # Columns a source table genuinely does not have. Listing them keeps the
@@ -70,6 +75,25 @@ def test_no_silently_null_export_columns():
             k for k in rows[0]
             if k not in allowed and all(r.get(k) is None for r in rows)
         ]
+        if chronological_coverage() is not None:
+            timing = {"observation_date", "signal_date", "execution_date"}
+            allowed_unavailable = {
+                "regime_predictions.json": timing | {"prob_bull_expansion", "prob_bear_stress",
+                    "prob_sideways_neutral", "prob_recovery", "prob_high_vol_risk_off"},
+                "factor_allocations.json": timing | {"expected_return", "expected_risk", "er_momentum", "er_value",
+                    "er_quality", "er_low_volatility", "redundancy_score", "parameter_selection_cutoff",
+                    "applied_expected_return", "applied_expected_risk"},
+                "allocation_decisions.json": timing | {"expected_utility_delta"},
+                "portfolio_targets.json": timing, "rebalance_trades.json": timing,
+                "factor_returns.json": {"outcome_available_at"},
+            }
+            dead = [key for key in dead if key not in allowed_unavailable.get(fname, set())]
+        if os.path.exists(os.path.join(DATA, "market_freshness.json")):
+            limited_fields = {"stock_prices.json": {"open","high","low","adjusted_close","observation_date"},
+                              "stock_prices_daily.json": {"isin"},
+                              "valuation_quotes.json": {"isin","raw_price"},
+                              "sector_index.json": {"observation_date"}}
+            dead = [key for key in dead if key not in limited_fields.get(fname, set())]
         if fname == "backtest_stock_level.json" and dead == ["portfolio_value", "drawdown"]:
             assert all(
                 r.get("path_availability", {}).get("reason") == "incomplete_return_path"
@@ -150,6 +174,14 @@ def test_ensemble_optimizer_artifact_is_valid_when_present():
     assert {"gmm_regime", "hmm_persistence", "jump_risk", "bayesian_recent"} <= set(weights)
     total = sum(float(v) for v in weights.values())
     assert abs(total - 1.0) <= 1e-3, f"ensemble weights sum to {total:.4f}"
+    if chronological_coverage() is not None:
+        selection = report["selection"]
+        if selection is None:
+            assert report["candidate_count"] == 0
+        else:
+            assert report["candidate_count"] >= 2 and selection["selected_at"]
+            assert len(selection["validation_months"]) >= 12
+        return
     assert report.get("candidate_count", 0) >= 20, "too few optimizer candidates evaluated"
     assert report.get("winner_baseline", {}).get("model"), "no single-model baseline winner reported"
     assert report.get("leaderboard"), "no optimizer leaderboard reported"
@@ -174,6 +206,10 @@ def test_backtest_metrics_match_their_own_return_series():
     """
     bp = _rows("backtest_portfolio")
     summaries = {s["strategy_name"]: s for s in _rows("backtest_summary")}
+    chrono = chronological_coverage()
+    if chrono is not None and not chrono["available"]:
+        assert not bp and not summaries and chrono["reason"]
+        return
     assert bp and summaries
     incomplete = any(
         s.get("performance_availability", {}).get("reason") == "incomplete_return_path"
@@ -226,6 +262,10 @@ def test_equal_weight_baseline_is_reported():
     is how a strategy that trailed the naive baseline appeared to beat the
     market.
     """
+    chrono = chronological_coverage()
+    if chrono is not None and not chrono["available"]:
+        assert chrono["common_outer_periods"] == 0 and chrono["reason"]
+        return
     names = {s["strategy_name"] for s in _rows("backtest_summary")}
     assert "Universe Equal-Weight" in names, (
         f"no equal-weight universe baseline in backtest_summary; found {sorted(names)}"
@@ -242,6 +282,14 @@ def test_forward_forecast_does_not_use_the_outcome_month():
     realised return for that same month, across every sleeve, is the signature.
     """
     fo = load("forward_outlook")
+    if chronological_coverage() is not None:
+        history = fo["forecast_history"]
+        assert bool(history) == fo["available"]
+        if not history:
+            assert fo["unavailable_reason"] and fo["accuracy"]["months_scored"] == 0
+        else:
+            assert all(row["signal_date"] < row["execution_date"] for row in history)
+        return
     assert fo and fo.get("forecast_history"), "no forecast history emitted"
     realised = {str(r.get("month"))[:7]: r for r in _rows("factor_returns")}
 
@@ -338,7 +386,7 @@ def test_eod_monthly_aggregates_are_idempotent():
     what the daily table actually contains for that month.
     """
     import sqlite3
-    db = os.path.join(ROOT, "data_input", "processed_financial_data.sqlite")
+    db = os.environ.get("PIPELINE_INPUT_DB", os.path.join(ROOT, "data_input", "processed_financial_data.sqlite"))
     if not os.path.exists(db):
         return
     conn = sqlite3.connect(db)

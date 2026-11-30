@@ -1,5 +1,6 @@
 import type {
   RegimePrediction,
+  RegimeSeparation,
   FactorBasketEntry,
   FactorReturn,
   FactorDiagnostics,
@@ -9,6 +10,8 @@ import type {
   RebalanceTrade,
   StockSignalEvent,
   StockPricePoint,
+  ObservedQuote,
+  DailyPricePoint,
   BacktestPortfolioPoint,
   BacktestSummary,
   MarketIndexPoint,
@@ -44,6 +47,8 @@ import type {
 import { REGIME_LABELS } from "@/types";
 
 let regimes: RegimePrediction[] = [];
+let regimeSeparation: RegimeSeparation | null = null;
+let monthlyPreviews: { allocation: FactorAllocation; decision: AllocationDecision }[] = [];
 let baskets: FactorBasketEntry[] = [];
 let factorReturns: FactorReturn[] = [];
 let factorDiagnostics: FactorDiagnostics[] = [];
@@ -63,7 +68,7 @@ let newsArticles: NewsArticle[] = [];
 let sectorIndex: SectorIndexPoint[] = [];
 let stocks: StockMeta[] = [];
 let dataInventory: DataInventory[] = [];
-let langGraphRunReport: LangGraphRunReport = {
+const defaultLangGraphReport: LangGraphRunReport = {
   orchestration: "",
   nodes: [],
   conditional_routes: [],
@@ -71,7 +76,8 @@ let langGraphRunReport: LangGraphRunReport = {
   warnings: [],
   llm_explanation: "",
 };
-let eodRefreshStatus: EodRefreshStatus = {
+let langGraphRunReport = defaultLangGraphReport;
+const defaultEodRefreshStatus: EodRefreshStatus = {
   run_id: null,
   requested_date: null,
   resolved_date: null,
@@ -82,6 +88,7 @@ let eodRefreshStatus: EodRefreshStatus = {
   started_at: null,
   finished_at: null,
 };
+let eodRefreshStatus = defaultEodRefreshStatus;
 let universeCoverage: UniverseCoverage | null = null;
 let performanceReport: PerformanceReport | null = null;
 let costScenarios: CostScenarioTable | null = null;
@@ -98,34 +105,131 @@ let dashboardDataLoaded = false;
 
 const DATA_BASE = "/data";
 
-/** Backtest strategy whose performance the dashboard reports as its own. */
 export const DYNAMIC_STRATEGY = "Dynamic Regime Factor Allocation";
 
-async function fetchDataFile<T>(name: string): Promise<T> {
-  const res = await fetch(`${DATA_BASE}/${name}.json`, { cache: "no-cache" });
-  if (!res.ok) {
-    throw new Error(`Failed to load ${name}.json (${res.status})`);
-  }
-  return res.json() as Promise<T>;
+type ArtifactEntry = { generation_id: string; sha256: string; size: number; scope: string };
+type SnapshotManifest = {
+  schema_version: number; generation_id: string; information_cutoff: string; generated_at: string;
+  model_configuration_version?: string;
+  portfolio_target_contract?: {signalMonth:string;modelRunId:string};
+  quote_calendar_contract?: {expectedSession:string;verifiedThrough:string;checkedAt:string};
+  readiness: Record<string, { status: string; observation_date: string | null; reason_codes: string[] }>;
+  artifacts: Record<string, ArtifactEntry>;
+};
+type SelectedSnapshot = { manifest: SnapshotManifest; base: string; publishedAt: string };
+let dashboardSnapshot: SelectedSnapshot | null = null;
+let quotes = new Map<string, ObservedQuote>();
+let dailyPrices: DailyPricePoint[] = [];
+
+async function checksum(bytes: ArrayBuffer) {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/**
- * Optional companion file: absent until the pipeline has been re-run since
- * universe coverage was added. A missing file must not fail the whole
- * dashboard, so the caller decides how to present the gap.
- */
-async function fetchOptionalDataFile<T>(name: string): Promise<T | null> {
-  try {
-    return await fetchDataFile<T>(name);
-  } catch {
+async function selectSnapshot(): Promise<SelectedSnapshot | null> {
+  const response = await fetch(`${DATA_BASE}/snapshot-pointer.json`, { cache: "no-store" });
+  // The pre-manifest Vercel SPA rewrite can serve HTML for an absent pointer.
+  if (response.status === 404 || (response.ok && response.headers.get("content-type")?.includes("text/html"))) {
+    if (dashboardSnapshot) throw new Error("Previously verified snapshot pointer is unavailable");
     return null;
   }
+  if (!response.ok) throw new Error("Snapshot pointer unavailable");
+  const pointer = await response.json();
+  if (pointer.schema_version !== 1 || !/^[a-f0-9]{32}$/.test(pointer.generation_id)) {
+    throw new Error("Unsupported snapshot pointer");
+  }
+  const base = `${DATA_BASE}/snapshots/${pointer.generation_id}`;
+  const manifestResponse = await fetch(`${base}/manifest.json`);
+  if (!manifestResponse.ok) throw new Error("Snapshot manifest unavailable");
+  const bytes = await manifestResponse.arrayBuffer();
+  if (await checksum(bytes) !== pointer.manifest_sha256) throw new Error("Snapshot manifest checksum mismatch");
+  const manifest = JSON.parse(new TextDecoder().decode(bytes)) as SnapshotManifest;
+  if (manifest.schema_version !== 1 || manifest.generation_id !== pointer.generation_id) {
+    throw new Error("Snapshot generation mismatch");
+  }
+  return { manifest, base, publishedAt: pointer.published_at };
 }
 
-export async function loadDashboardData(): Promise<void> {
+export function getSnapshotStatus() { return dashboardSnapshot; }
+
+export async function loadEvaluationCoverage() {
+  const snapshot = dashboardSnapshot;
+  const entry = snapshot?.manifest.artifacts.backtest_chronological_coverage;
+  if (!snapshot || !entry || entry.generation_id !== snapshot.manifest.generation_id) return null;
+  const response = await fetch(`${snapshot.base}/backtest_chronological_coverage.json`, {cache:"no-cache"});
+  if (!response.ok) throw new Error("Verified evaluation coverage could not be loaded");
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength !== entry.size || await checksum(bytes) !== entry.sha256 || dashboardSnapshot !== snapshot) {
+    throw new Error("Evaluation coverage failed snapshot verification");
+  }
+  const result = JSON.parse(new TextDecoder().decode(bytes)) as {common_outer_periods:number;reason?:string};
+  if (!Number.isSafeInteger(result.common_outer_periods) || result.common_outer_periods < 0) throw new Error("Invalid evaluation coverage");
+  return result;
+}
+
+export function getObservedQuote(symbol: string): ObservedQuote {
+  const key = symbol.trim().toUpperCase();
+  const quote = quotes.get(key);
+  if (quote) return quote;
+  const known = stockPrices.some((row) => row.symbol === key) || getStocks().some((row) => row.symbol === key);
+  return { symbol: key, isin: null, raw_price: null, session_date: null, source: null,
+    freshness: "unverified", verification: "unverified", availability: known ? "missing_price" : "unknown_symbol",
+    reason_codes: [known ? "NO_OBSERVED_RAW_QUOTE" : "UNKNOWN_SYMBOL"], valuation_permitted: false,
+    execution_planning_permitted: false };
+}
+
+export function getDailyStockPrices(symbol: string) {
+  return dailyPrices.filter((row) => row.symbol === symbol);
+}
+
+let dashboardLoad: Promise<void> | null = null;
+let basketLoad: {snapshot: SelectedSnapshot | null; promise: Promise<void>} | null = null;
+
+export function loadDashboardData(): Promise<void> {
+  dashboardLoad ??= loadSelectedDashboard().finally(() => { dashboardLoad = null; });
+  return dashboardLoad;
+}
+
+export function loadFactorBasketHistory(): Promise<void> {
+  const snapshot = dashboardSnapshot;
+  if (basketLoad?.snapshot === snapshot) return basketLoad.promise;
+  const promise = (async () => {
+    const entry = snapshot?.manifest.artifacts.factor_baskets;
+    if (snapshot && (!entry || entry.generation_id !== snapshot.manifest.generation_id)) throw new Error("Factor basket generation mismatch");
+    const response = await fetch(`${snapshot?.base ?? DATA_BASE}/factor_baskets.json`, {cache:"no-cache"});
+    if (!response.ok) throw new Error("Factor basket history unavailable");
+    const bytes = await response.arrayBuffer();
+    if (entry && (bytes.byteLength !== entry.size || await checksum(bytes) !== entry.sha256)) throw new Error("Factor basket checksum mismatch");
+    const rows:unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (!Array.isArray(rows) || dashboardSnapshot !== snapshot) throw new Error("Factor basket snapshot changed or is invalid");
+    baskets = rows as FactorBasketEntry[];
+  })().catch(error => { if (basketLoad?.promise === promise) basketLoad=null; throw error; });
+  basketLoad={snapshot,promise};
+  return promise;
+}
+
+async function loadSelectedDashboard(): Promise<void> {
+  const snapshot = await selectSnapshot();
+  async function fetchDataFile<T>(name: string): Promise<T> {
+    const entry = snapshot?.manifest.artifacts[name];
+    if (snapshot && (!entry || entry.generation_id !== snapshot.manifest.generation_id)) {
+      throw new Error(`Artifact generation mismatch: ${name}`);
+    }
+    const response = await fetch(`${snapshot?.base ?? DATA_BASE}/${name}.json`, { cache: "no-cache" });
+    if (!response.ok) throw new Error(`Failed to load ${name}.json (${response.status})`);
+    if (!entry) return response.json() as Promise<T>;
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== entry.size || await checksum(bytes) !== entry.sha256) {
+      throw new Error(`Snapshot checksum mismatch: ${name}`);
+    }
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  }
+  async function fetchOptionalDataFile<T>(name: string): Promise<T | null> {
+    if (snapshot) return snapshot.manifest.artifacts[name] ? fetchDataFile<T>(name) : null;
+    try { return await fetchDataFile<T>(name); } catch { return null; }
+  }
   const [
     regimesJson,
-    basketsJson,
     factorReturnsJson,
     factorDiagnosticsJson,
     allocationsJson,
@@ -158,9 +262,12 @@ export async function loadDashboardData(): Promise<void> {
     stockLevelSummaryJson,
     nifty500AuditJson,
     recommendationUniversesJson,
+    regimeSeparationJson,
+    monthlyPreviewsJson,
+    quotesJson,
+    dailyPricesJson,
   ] = await Promise.all([
     fetchDataFile<RegimePrediction[]>("regime_predictions"),
-    fetchDataFile<FactorBasketEntry[]>("factor_baskets"),
     fetchDataFile<FactorReturn[]>("factor_returns"),
     fetchDataFile<FactorDiagnostics[]>("factor_diagnostics"),
     fetchDataFile<FactorAllocation[]>("factor_allocations"),
@@ -179,8 +286,8 @@ export async function loadDashboardData(): Promise<void> {
     fetchDataFile<SectorIndexPoint[]>("sector_index"),
     fetchDataFile<StockMeta[]>("stocks"),
     fetchDataFile<DataInventory[]>("data_inventory"),
-    fetchDataFile<LangGraphRunReport>("langgraph_run_report"),
-    fetchDataFile<EodRefreshStatus>("eod_refresh_status"),
+    fetchOptionalDataFile<LangGraphRunReport>("langgraph_run_report"),
+    fetchOptionalDataFile<EodRefreshStatus>("eod_refresh_status"),
     fetchOptionalDataFile<UniverseCoverage>("universe_coverage"),
     fetchOptionalDataFile<PerformanceReport>("backtest_performance_report"),
     fetchOptionalDataFile<CostScenarioTable>("backtest_cost_scenarios"),
@@ -197,10 +304,20 @@ export async function loadDashboardData(): Promise<void> {
     fetchOptionalDataFile<Record<string, unknown>>("backtest_stock_level_summary"),
     fetchOptionalDataFile<Nifty500DataAudit>("nifty500_data_audit"),
     fetchOptionalDataFile<RecommendationUniverses>("recommendation_universes"),
+    fetchOptionalDataFile<RegimeSeparation>("regime_separation"),
+    fetchOptionalDataFile<typeof monthlyPreviews>("monthly_decision_previews"),
+    fetchOptionalDataFile<ObservedQuote[]>("valuation_quotes"),
+    fetchOptionalDataFile<DailyPricePoint[]>("stock_prices_daily"),
   ]);
 
+  dashboardSnapshot = snapshot;
+  basketLoad=null;
+  baskets=[];
+  quotes = new Map((quotesJson ?? []).map((row) => [row.symbol, row]));
+  dailyPrices = dailyPricesJson ?? [];
   regimes = regimesJson;
-  baskets = basketsJson;
+  regimeSeparation = regimeSeparationJson;
+  monthlyPreviews = monthlyPreviewsJson ?? [];
   factorReturns = factorReturnsJson;
   factorDiagnostics = factorDiagnosticsJson;
   allocations = allocationsJson;
@@ -219,8 +336,8 @@ export async function loadDashboardData(): Promise<void> {
   sectorIndex = sectorIndexJson;
   stocks = stocksJson;
   dataInventory = dataInventoryJson;
-  langGraphRunReport = langGraphJson;
-  eodRefreshStatus = eodStatusJson;
+  langGraphRunReport = langGraphJson ?? defaultLangGraphReport;
+  eodRefreshStatus = eodStatusJson ?? defaultEodRefreshStatus;
   universeCoverage = universeCoverageJson;
   performanceReport = performanceReportJson;
   costScenarios = costScenariosJson;
@@ -238,6 +355,10 @@ export async function loadDashboardData(): Promise<void> {
 
 export function isDashboardDataLoaded(): boolean {
   return dashboardDataLoaded;
+}
+
+export function getRegimeSeparation(): RegimeSeparation | null {
+  return regimeSeparation ?? [...regimes].reverse().find((row) => row.cluster_separation)?.cluster_separation ?? null;
 }
 
 export function getRegimePredictions(): RegimePrediction[] {
@@ -295,7 +416,9 @@ export function getFactorAllocations(): FactorAllocation[] {
 }
 
 export function getLatestAllocation(): FactorAllocation | null {
-  return allocations.length > 0 ? allocations[allocations.length - 1] : null;
+  const preview = monthlyPreviews.at(-1)?.allocation;
+  const latest = allocations.at(-1);
+  return preview && (!latest || preview.month > latest.month) ? preview : latest ?? null;
 }
 
 export function getAllocationDecisions(): AllocationDecision[] {
@@ -303,7 +426,19 @@ export function getAllocationDecisions(): AllocationDecision[] {
 }
 
 export function getLatestDecision(): AllocationDecision | null {
-  return decisions.length > 0 ? decisions[decisions.length - 1] : null;
+  const preview = monthlyPreviews.at(-1)?.decision;
+  const latest = decisions.at(-1);
+  const current = preview && (!latest || preview.month > latest.month) ? preview : latest;
+  if (current?.stock_execution_available === false) {
+    return {
+      ...current,
+      decision: "RETAIN",
+      reason: current.decision_status === "preview"
+        ? "Monthly preview. Verified stock execution is unavailable."
+        : "Verified stock execution is unavailable for this research decision.",
+    };
+  }
+  return current ?? null;
 }
 
 export function getPortfolioTargets(month?: string): PortfolioTarget[] {

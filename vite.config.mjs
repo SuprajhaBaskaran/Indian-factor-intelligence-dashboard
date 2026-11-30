@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
 
 export default defineConfig({
+  publicDir: process.env.DASHBOARD_PUBLIC_DIR || "public",
   plugins: [react()],
   resolve: {
     alias: {

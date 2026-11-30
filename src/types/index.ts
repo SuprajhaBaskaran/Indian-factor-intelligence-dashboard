@@ -12,10 +12,11 @@ export type RegimeLabel =
   | "Sideways / Neutral"
   | "Recovery"
   | "High Volatility / Risk-Off"
-  | "Unscored";
+  | "Unscored"
+  | "Unclassified";
 
 /** The five regimes the model can actually assign, in matrix order. */
-export const REGIME_LABELS: readonly Exclude<RegimeLabel, "Unscored">[] = [
+export const REGIME_LABELS: readonly Exclude<RegimeLabel, "Unscored" | "Unclassified">[] = [
   "Bull / Expansion",
   "Bear / Stress",
   "Sideways / Neutral",
@@ -62,7 +63,25 @@ export type StrategyName =
  * zero so a missing forecast is never read as "no confidence" or "zero
  * probability".
  */
-export interface RegimePrediction {
+export interface RegimeSeparation {
+  available?: boolean;
+  f_statistic?: number;
+  f_critical_approx?: number;
+  p_value?: number;
+  groups?: number;
+  observations: number;
+  clusters_separate_returns?: boolean;
+  reason?: string;
+}
+
+export interface MonthlyDecisionTiming {
+  decision_status?: "finalized" | "preview" | "unverified";
+  signal_date?: string | null;
+  information_cutoff?: string;
+  execution_date?: string | null;
+}
+
+export interface RegimePrediction extends MonthlyDecisionTiming {
   month: string;
   regime_label: RegimeLabel;
   regime_cluster: number | null;
@@ -80,13 +99,7 @@ export interface RegimePrediction {
    * ANOVA check on the newest record: do the regime clusters actually differ
    * in realised forward returns? Present on the last month only.
    */
-  cluster_separation?: {
-    f_statistic: number;
-    f_critical_approx: number;
-    groups: number;
-    observations: number;
-    clusters_separate_returns: boolean;
-  };
+  cluster_separation?: RegimeSeparation;
   news_sentiment?: number;
   negative_news_ratio?: number;
   risk_event_count?: number;
@@ -136,19 +149,19 @@ export interface FactorDiagnostics {
   redundancy_score: number | null;
 }
 
-export interface FactorAllocation {
+export interface FactorAllocation extends MonthlyDecisionTiming {
   month: string;
   regime_label: RegimeLabel;
-  regime_confidence: number;
-  transition_risk: number;
+  regime_confidence: number | null;
+  transition_risk: number | null;
   momentum_weight: number;
   value_weight: number;
   quality_weight: number;
   low_volatility_weight: number;
-  expected_return: number;
-  expected_risk: number;
+  expected_return: number | null;
+  expected_risk: number | null;
   turnover: number;
-  redundancy_score: number;
+  redundancy_score: number | null;
   optimizer_status: string;
   news_sentiment?: number;
   negative_news_ratio?: number;
@@ -164,15 +177,16 @@ export type FactorWeightKey =
   | "quality_weight"
   | "low_volatility_weight";
 
-export interface AllocationDecision {
+export interface AllocationDecision extends MonthlyDecisionTiming {
+  stock_execution_available?: boolean;
   month: string;
   decision: DecisionType;
   reason: string;
   previous_allocation: Record<FactorName, number>;
   recommended_allocation: Record<FactorName, number>;
-  expected_utility_delta: number;
-  transition_risk: number;
-  regime_confidence: number;
+  expected_utility_delta: number | null;
+  transition_risk: number | null;
+  regime_confidence: number | null;
   news_sentiment?: number;
   negative_news_ratio?: number;
   risk_event_count?: number;
@@ -226,13 +240,39 @@ export interface StockSignalEvent {
 export interface StockPricePoint {
   month: string;
   symbol: string;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  adjusted_close: number | null;
+  volume: number | null;
+}
+
+export interface ObservedQuote {
+  identity_evidence?: {source:string;effectiveFrom:string;effectiveThrough:string};
+  symbol: string;
+  isin: string | null;
+  raw_price: number | null;
+  session_date: string | null;
+  source: string | null;
+  freshness: "fresh" | "stale" | "unverified";
+  verification: "symbol_only" | "verified" | "unverified";
+  availability: "available" | "unknown_symbol" | "missing_price" | "stale_price" | "invalid_price" | "unverified_identity";
+  reason_codes: string[];
+  valuation_permitted: boolean;
+  execution_planning_permitted: boolean;
+}
+
+export interface DailyPricePoint {
+  symbol: string;
+  session_date: string;
   open: number;
   high: number;
   low: number;
   close: number;
-  adjusted_close: number;
   volume: number;
 }
+
 
 export interface BacktestPortfolioPoint {
   month: string;
@@ -301,6 +341,7 @@ export interface NewsDailyFeature {
 }
 
 export interface NewsArticle {
+  entity_matches?: {symbol:string;method:string;verification:string}[];
   article_id: string;
   source: string;
   title: string;
@@ -973,24 +1014,27 @@ export interface FreshnessIssue {
  * visible in a displayed figure, so it has to be measured and shown.
  */
 export interface DataFreshness {
-  checked_at: string;
-  database: string;
-  today: string;
+  checked_at?: string;
+  as_of?: string;
+  calendar_verification?: "verified" | "partial" | "unavailable";
+  current_month_status?: "completed" | "partial" | "unverified";
+  database?: string;
+  today?: string;
   /** The EOD date a healthy refresh should have delivered by now. */
-  expected_eod_date: string;
-  trading_calendar_note: string;
-  status: "current" | "degraded" | "stale" | "unreadable" | "unknown";
+  expected_eod_date?: string;
+  trading_calendar_note?: string;
+  status: "current" | "degraded" | "stale" | "unreadable" | "unknown" | "fresh" | "delayed" | "unavailable" | "verification_failed";
   eod: {
-    table: string;
-    rows: number;
-    latest_date: string | null;
-    distinct_dates: number;
-    trading_days_behind: number | null;
-    expected_date: string;
+    table?: string;
+    rows?: number;
+    latest_date?: string | null;
+    distinct_dates?: number;
+    trading_days_behind?: number | null;
+    expected_date?: string | null;
   };
   /** Month label carried by the monthly tables, which runs ahead of the data. */
-  newest_month_label: string | null;
-  monthly: Record<string, { month_min: string; month_max: string; rows: number }>;
+  newest_month_label?: string | null;
+  monthly: Record<string, { month_min?: string; month_max?: string; rows?: number; bucket?: string | null; observation_date?: string | null }>;
   recent_refresh_runs?: {
     count: number;
     status_counts: Record<string, number>;

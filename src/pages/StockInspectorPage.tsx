@@ -2,9 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { Badge, Card, SignalBadge, Table } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
-import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getStockPrices, getStockSymbols, getStocks } from "@/lib/data";
-import { buildTradePlan, formatCurrency } from "@/lib/product";
+import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getObservedQuote, getDailyStockPrices, getStockPrices, getStockSymbols, getStocks } from "@/lib/data";
+import { buildTradePlan, formatCurrency, snapshotPortfolioContext } from "@/lib/product";
+import { useAuth } from "@/lib/auth";
+import { readUserExperience } from "@/lib/userExperience";
 import { useUserData } from "@/lib/userData";
+import { assessHoldingHealth } from "@/lib/holdingHealth";
+import { ReplacementPanel } from "@/components/ReplacementPanel";
+import { replacementUniverse } from "@/lib/replacementUniverse";
 import type { StockPricePoint, StockSignalEvent } from "@/types";
 
 type StockSearchRow = {
@@ -17,14 +22,17 @@ type StockSearchRow = {
 
 export function StockInspectorPage() {
   const userData = useUserData();
+  const {user} = useAuth();
+  const experience = user ? readUserExperience(user.id) : null;
   const [holdings, setHoldings] = useState<{symbol:string;quantity:number;avgPrice?:number}[]>([]);
   const [cash, setCash] = useState(0);
+  const [version,setVersion] = useState<number|null>(null);
   const [holdingsLoading, setHoldingsLoading] = useState(true);
   const [holdingsError, setHoldingsError] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    Promise.all([userData.getHoldings(), userData.getCash()]).then(([h, c]) => {
-      if (!cancelled) { setHoldings(h); setCash(c); setHoldingsLoading(false); }
+    userData.getPortfolioState().then(({holdings:h,cash:c,version}) => {
+      if (!cancelled) { setHoldings(h); setCash(c); setVersion(version); setHoldingsLoading(false); }
     }).catch(() => { if (!cancelled) { setHoldingsError(true); setHoldingsLoading(false); } });
     return () => { cancelled = true; };
   }, [userData]);
@@ -34,7 +42,7 @@ export function StockInspectorPage() {
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
   const [recommendationMode, setRecommendationMode] = useState<"nifty200" | "nifty500">("nifty500");
-  const [symbol, setSymbol] = useState("");
+  const [symbol, setSymbol] = useState(()=>new URLSearchParams(window.location.search).get("symbol")??"");
   const [search, setSearch] = useState(symbol);
   const normalized = symbol.trim().toUpperCase();
   const priceCoveredSymbols = useMemo(() => new Set(symbols.map((item) => item.replace(/-/g, "").toUpperCase())), [symbols]);
@@ -63,7 +71,7 @@ export function StockInspectorPage() {
       .slice(0, 40)
     : stockSearchRows;
   const discoveryRow = nifty500Rows.find((item) => item.symbol === normalized);
-  const preview = buildTradePlan(holdings, cash);
+  const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
   const row = preview.rows.find((item) => item.symbol === normalized);
   const selectedSearchStock = stockSearchRows.find((item) => item.symbol === normalized);
   const recommendationUniverse = recommendationUniverses?.universes[recommendationMode] || null;
@@ -76,15 +84,16 @@ export function StockInspectorPage() {
   const signals = useMemo(() => getSignalEvents(normalized).slice(-20).reverse(), [normalized]);
   const prices = getStockPrices(normalized);
   const latestPricePoint = prices[prices.length - 1];
-  const hasVerifiedPriceHistory = prices.some((price) => Number(price.adjusted_close || price.close || 0) > 0);
-  const latestPrice = latestPricePoint?.adjusted_close || latestPricePoint?.close || row?.latestPrice || discoveryRow?.latestClose || 0;
-  const priceSource = latestPricePoint
-    ? `Monthly price history, ${latestPricePoint.month}`
-    : discoveryRow?.latestClose
-      ? `Research coverage price, ${discoveryRow.lastPriceMonth}`
-    : selectedSearchStock
-      ? "Price history will appear when the exchange file includes this symbol"
-      : "Select a stock from search";
+  const hasVerifiedPriceHistory = prices.some((price) => Number(price.close ?? NaN) > 0);
+  const context = snapshotPortfolioContext();
+  const health = preview.intelligence.rows.find(item=>item.symbol===normalized)?.health ??
+    assessHoldingHealth(context.history(normalized),context.cutoff??context.now);
+  const quote = getObservedQuote(normalized);
+  const latestPrice = quote.raw_price;
+  const observedDaily = getDailyStockPrices(normalized);
+  const priceSource = quote.session_date
+    ? `Observed EOD ${quote.session_date} · ${quote.freshness} freshness · ${quote.verification}`
+    : "Observed EOD quote unavailable";
   const stockReadiness = row
     ? "trade-ready"
     : discoveryRow?.hasMonthlyPrice || hasVerifiedPriceHistory
@@ -126,12 +135,28 @@ export function StockInspectorPage() {
         </div>
       </div>
 
+      {normalized&&<ReplacementPanel key={normalized} held={normalized} universe={replacementUniverse()}
+        context={snapshotPortfolioContext()} request={{holdings,cash,version,preference:experience?.riskPreference??"moderate"}} />}
+
       <Card
         title="AI Recommendations"
         subtitle="Choose the recommendation universe. Nifty 200 is the validated portfolio model; Nifty 500 is a broader real-price candidate scan."
       >
         <div className="mb-4 grid gap-2 sm:grid-cols-2">
-          {[
+          {observedDaily.length > 0 && (
+        <Card title="Observed daily OHLCV" subtitle={`Exchange sessions ${observedDaily[0].session_date} to ${observedDaily.at(-1)?.session_date}. Most recent five observations.`}>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead><tr>{["Session","Open","High","Low","Close","Volume"].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+              <tbody>{observedDaily.slice(-5).reverse().map((point) => <tr key={point.session_date}>
+                <td className="p-2">{point.session_date}</td>
+                {[point.open,point.high,point.low,point.close,point.volume].map((value, index) => <td className="p-2" key={index}>{value.toLocaleString("en-IN")}</td>)}
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+      {[
             { id: "nifty200" as const, title: "Nifty 200 model basket", detail: "Validated monthly portfolio targets with factor sleeves and constraints." },
             { id: "nifty500" as const, title: "Nifty 500 AI candidates", detail: "Weighted price-risk ensemble with Bayesian shrinkage for shorter histories." },
           ].map((option) => (
@@ -281,7 +306,7 @@ export function StockInspectorPage() {
                 </div>
                 <div className="rounded-xl bg-slate-50 px-4 py-3 lg:text-right">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Reference price</p>
-                  <p className="mt-1 text-2xl font-bold text-slate-950">{latestPrice > 0 ? formatCurrency(latestPrice) : "Not available"}</p>
+                  <p className="mt-1 text-2xl font-bold text-slate-950">{latestPrice != null ? formatCurrency(latestPrice) : "Not available"}</p>
                   <p className="mt-1 text-xs leading-5 text-slate-500">{priceSource}</p>
                 </div>
             </div>
@@ -345,20 +370,28 @@ export function StockInspectorPage() {
               <Metric label={<TermTooltip term="price history">Price history</TermTooltip>} value={hasVerifiedPriceHistory ? "Available" : "Not loaded"} />
               <Metric label="Months available" value={`${prices.length || discoveryRow.priceMonthCount}`} />
               <Metric label="Last price month" value={latestPricePoint?.month || discoveryRow.lastPriceMonth || "Not available"} />
-              <Metric label="Latest close" value={latestPrice > 0 ? formatCurrency(latestPrice) : "Not available"} />
+              <Metric label="Latest close" value={latestPrice != null ? formatCurrency(latestPrice) : "Not available"} />
             </div>
           </div>
         </Card>
       )}
 
+      <Card title="Holding health" subtitle={`${health.status.replaceAll("_"," ")} · ${health.ruleVersion}`}>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {health.indicators.map(i=><Metric key={i.key} label={i.definition}
+            value={i.value===null ? `Unavailable · ${i.reason}` : `${i.units==="percentage points"?i.value.toFixed(2)+" pp":formatPercent(i.value,2)} · ${i.quality.replaceAll("_"," ")} · ${i.observationCount} closes · ${i.window[0]} to ${i.window[1]}`} />)}
+        </div>
+        <p className="mt-3 text-xs">{health.reasonCodes.join(" · ")}</p>
+        {health.issuerEvidence.map(item=><p key={item.url} className="mt-2 text-xs">{item.publishedAt} · {item.title}</p>)}
+      </Card>
           {row && !holdingsLoading && !holdingsError ? (
-        <Card title="Personal Action" subtitle="Position sizing from saved cash and holdings">
+        <Card title="Personal portfolio assessment" subtitle="Research review and eligible trade proposals are separate">
           <div className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
             <div className="rounded-xl bg-slate-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Current instruction</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Proposal status</p>
               <p className="mt-2 text-3xl font-bold text-slate-950">{actionText}</p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                {row.action === "PAUSED" || row.action === "IGNORED" ? (
+                {row.action === "PAUSED" || row.action === "WITHHELD" ? (
                   <Badge color={row.action === "PAUSED" ? "amber" : "slate"}>{row.action}</Badge>
                 ) : (
                   <SignalBadge signal={row.action} />
@@ -368,14 +401,14 @@ export function StockInspectorPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Metric label="You hold" value={`${row.currentQuantity} shares`} />
-              <Metric label="Plan wants" value={`${row.targetQuantity} shares`} />
+              <Metric label="Plan wants" value={row.targetQuantity===null ? "Unavailable" : `${row.targetQuantity} shares`} />
               <Metric label={<TermTooltip term="target weight">Target weight</TermTooltip>} value={formatPercent(row.targetWeight, 2)} />
-              <Metric label="Trade value" value={hasPortfolioContext && latestPrice > 0 ? formatCurrency(row.tradeValue) : "Needs plan input"} />
+              <Metric label="Trade value" value={preview.intelligence.proposalEligible && hasPortfolioContext && latestPrice != null ? formatCurrency(row.tradeValue) : "Needs plan input"} />
             </div>
           </div>
           {!hasPortfolioContext && (
             <div className="mt-5 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm leading-6 text-blue-900">
-              No saved portfolio yet. Enter cash in My Plan or add holdings, then this card will calculate your exact quantity and trade value.
+              No saved portfolio yet. Enter cash and holdings in My Plan to assess valuation coverage and proposal eligibility.
             </div>
           )}
           <div className="mt-5 rounded-lg bg-slate-50 p-4">
@@ -397,7 +430,7 @@ export function StockInspectorPage() {
         <div className="mb-4 grid gap-3 md:grid-cols-3">
           <Readout label="Latest signal" value={latestSignal} detail="The most recent monthly model action for this symbol." />
           <Readout label="Weights" value="Previous -> current" detail="These are strategy target weights, not the number of shares you own." />
-          <Readout label="How to use it" value="Context first" detail="Your exact trade comes from Personal Action after cash and holdings are saved." />
+          <Readout label="How to use it" value="Context first" detail="Personal sizing requires independently verified targets, identity, current quotes and portfolio constraints." />
         </div>
         <Table
           maxHeight="420px"
@@ -442,7 +475,7 @@ function ModelSignalChart({
   const priceRows = prices
     .map((price) => ({
       month: price.month.slice(0, 7),
-      close: Number(price.adjusted_close || price.close || 0),
+      close: Number(price.close ?? NaN),
     }))
     .filter((price) => Number.isFinite(price.close) && price.close > 0);
 
@@ -481,7 +514,7 @@ function ModelSignalChart({
     <div className="w-full overflow-x-auto">
       <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[760px]" preserveAspectRatio="xMidYMid meet">
         <rect x={0} y={0} width={width} height={height} rx={10} fill="#ffffff" />
-        <text x={pad.left} y={21} className="fill-slate-900 text-[15px] font-bold">{symbol} price and model signals</text>
+        <text x={pad.left} y={21} className="fill-slate-900 text-[15px] font-bold">{symbol} monthly close and model signals</text>
         <text x={width - pad.right} y={21} textAnchor="end" className="fill-slate-500 text-[12px]">{firstMonth} to {lastMonth}</text>
         <g transform={`translate(${pad.left + 230} 11)`}>
           <circle cx={0} cy={0} r={4} fill="#16a34a" />

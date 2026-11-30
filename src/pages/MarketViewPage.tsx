@@ -152,14 +152,14 @@ function LegacyMarketViewPage() {
           </div>
         </Card>
 
-        <Card title="Sector Performance" subtitle="Top performing sectors this month">
+        <Card title="Sector Performance" subtitle={sectorIndex.length ? `Historical source bucket ${sectorIndex.at(-1)?.month} · exact observation day unverified` : "Sector observations unavailable"}>
           {topSectors.length > 0 ? (
             <div className="space-y-3">
               {topSectors.map((sector) => (
                 <div key={sector.name} className="flex items-center justify-between rounded-lg bg-slate-50 p-3">
                   <p className="text-sm font-semibold text-slate-900">{sector.name}</p>
                   <p className={`text-sm font-semibold ${(sector.return || 0) >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                    {formatPercent(sector.return || 0, 1)}
+                    {formatPercent(sector.return, 1)}
                   </p>
                 </div>
               ))}

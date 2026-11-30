@@ -34,6 +34,7 @@ import platform
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 try:
     import data_freshness
@@ -103,7 +104,7 @@ def _database_fingerprint(db_path: str) -> dict:
         return {"path": db_path, "exists": False}
     size = os.path.getsize(db_path)
     out: dict = {"path": db_path, "exists": True, "bytes": size, "tables": {}}
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         present = {
             r[0]
@@ -285,59 +286,26 @@ def determinism_report(
     run also writes one -- inferring it that way made a live fetch claim it had
     been replayed.
     """
-    replayed = news_mode == "replayed"
     return [
         {
             "stage": "Regime model (GMM)",
             "deterministic": True,
-            "basis": "k-means++ init is seeded inside regime_model; components "
-                     "are aligned across refits with linear_sum_assignment, so "
-                     "component order cannot drift between months.",
+            "basis": "Training-only folds, fixed GMM seed, and alignment by overlapping row index.",
         },
         {
-            "stage": "Factor construction",
+            "stage": "Factor and portfolio construction",
             "deterministic": True,
-            "basis": "Pure cross-sectional arithmetic. No sampling, no fitting.",
+            "basis": "Cutoff-filtered fundamentals and deterministic bounded water-filling.",
         },
         {
-            "stage": "Portfolio construction",
+            "stage": "Factor strategy selection and outer evaluation",
             "deterministic": True,
-            "basis": "Bounded water-filling on a fixed input, no randomness.",
-        },
-        {
-            "stage": "Stock-level backtest",
-            "deterministic": True,
-            "basis": "Compounds a fixed weight path. Cost enters linearly. "
-                     "Weights are summed in sorted order: iterating a set of "
-                     "tickers follows Python's per-process hash randomisation "
-                     "and float addition is not associative, which produced "
-                     "~1e-6 run-to-run drift in turnover before it was fixed.",
-        },
-        {
-            "stage": "Bootstrap confidence intervals",
-            "deterministic": True,
-            "basis": "random.Random(seed) with a fixed seed, so the interval is "
-                     "identical on every run.",
+            "basis": "Fixed candidate order, chronological outcome eligibility and frozen outer parameters.",
         },
         {
             "stage": "News ingestion (RSS)",
-            "deterministic": replayed,
-            "basis": (
-                "Replayed from data_input/news_snapshot.json: the exact article "
-                f"set of the last fetch, sha256 "
-                f"{str((news_snapshot or {}).get('content_sha256', ''))[:12]}. "
-                "Identical inputs give identical output. Re-run with the same "
-                "NEWS_REPLAY=1 to reproduce this run byte for byte."
-                if replayed else
-                "Fetched live from RSS this run, so the article set depends on "
-                "the network. A difference here moves the current month's news "
-                "sentiment, then news_stress_score, then transition_risk, then "
-                "the regime row, the allocation and the rebalance trades. "
-                "Measured across two runs it perturbed 1 month of 153 and changed "
-                "no regime label -- small, but not reproducible. The article set "
-                "was snapshotted and hashed into the fingerprint, so this run "
-                "can still be replayed exactly with NEWS_REPLAY=1."
-            ),
+            "deterministic": news_mode in {"replayed", "disabled"},
+            "basis": "News is preview context only. Frozen replay uses the captured article set or explicit no-news mode.",
         },
     ]
 
@@ -512,7 +480,7 @@ def collect_caveats(json_dir: str) -> list[dict]:
             "id": "factor_coverage",
             "severity": "medium",
             "statement": (
-                f"{total:,} factor scores were withheld rather than computed "
+                f"{total_w:,} factor scores were withheld rather than computed "
                 f"from incomplete data ({', '.join(f'{k} {v:,}' for k, v in counts.items())}). "
                 "Where a metric is missing the score is absent, so the effective "
                 "universe for that factor is smaller than the nominal one."
@@ -792,7 +760,7 @@ def collect_caveats(json_dir: str) -> list[dict]:
     return caveats
 
 
-def freshness_caveat(db_path: str) -> tuple[dict | None, list[dict]]:
+def freshness_caveat(db_path: str, report: dict | None = None) -> tuple[dict | None, list[dict]]:
     """Measure how current the data is, and turn anything wrong into a caveat.
 
     A daily job that quietly stops working is worse than one that crashes: the
@@ -803,7 +771,7 @@ def freshness_caveat(db_path: str) -> tuple[dict | None, list[dict]]:
     if data_freshness is None or not db_path:
         return None, []
     try:
-        a = data_freshness.assess(db_path)
+        a = report if report is not None else data_freshness.assess(db_path)
     except Exception as exc:  # pragma: no cover
         return None, [{
             "id": "freshness_check_failed",
@@ -837,21 +805,24 @@ def build_manifest(
     started_at: datetime,
     runtime_seconds: float,
     news_mode: str | None = None,
+    news_snapshot_path: str | None = None,
 ) -> dict:
     """Assemble the full manifest for one pipeline run."""
     database = _database_fingerprint(db_path)
     code = _code_fingerprint(code_dir)
     assumptions = assumptions_from_modules()
     caveats = collect_caveats(json_dir)
-    freshness, freshness_caveats = freshness_caveat(db_path)
+    freshness_path = Path(json_dir) / "market_freshness.json"
+    report = json.loads(freshness_path.read_text(encoding="utf-8")) if freshness_path.exists() else None
+    freshness, freshness_caveats = freshness_caveat(db_path, report)
     caveats.extend(freshness_caveats)
 
     # The article set is the one input that can move between runs, so its hash
     # is recorded. Two runs sharing it saw the same news; two runs differing on
     # it do not, and their current-month numbers are not comparable.
     news_snapshot: dict | None = None
-    snap_path = os.path.join(os.path.dirname(db_path), "news_snapshot.json")
-    if os.path.exists(snap_path):
+    snap_path = news_snapshot_path or os.path.join(os.path.dirname(db_path), "news_snapshot.json")
+    if news_mode != "disabled" and os.path.exists(snap_path):
         try:
             with open(snap_path, encoding="utf-8") as f:
                 snap = json.load(f)
@@ -863,6 +834,13 @@ def build_manifest(
             }
         except (OSError, json.JSONDecodeError):
             news_snapshot = None
+
+    chronology = {}
+    timing_path = os.path.join(json_dir, "decision_run_timing.json")
+    if os.path.exists(timing_path):
+        with open(timing_path, encoding="utf-8") as fh:
+            chronology = json.load(fh)
+        chronology.pop("decision_generated_at", None)
 
     # The fingerprint hashes inputs, code and assumptions together. It changes
     # if any of the three moves, which is exactly the condition under which two
@@ -876,6 +854,7 @@ def build_manifest(
         json.dumps([c.get("sha256") for c in code], sort_keys=True),
         json.dumps(assumptions, sort_keys=True, default=str),
         str((news_snapshot or {}).get("content_sha256") or ""),
+        json.dumps(chronology, sort_keys=True),
     ]
     fingerprint = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
@@ -891,6 +870,7 @@ def build_manifest(
                 "SHA-256 of every pipeline module",
                 "every assumption listed below",
                 "SHA-256 of the news article set actually used",
+                "Frozen cutoff and hashes of chronological inputs when present",
             ],
             "fingerprint_note": (
                 "Two runs with the same fingerprint produced the same outputs. "
@@ -913,6 +893,7 @@ def build_manifest(
         "assumptions": assumptions,
         "news_snapshot": news_snapshot,
         "news_mode": news_mode,
+        "chronology": chronology,
         "data_freshness": freshness,
         "determinism": determinism_report(news_snapshot, news_mode),
         "caveats": caveats,
