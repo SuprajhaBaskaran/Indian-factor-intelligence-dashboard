@@ -433,10 +433,9 @@ export function TradePlanPage() {
       planRow:preview.rows.find(r=>r.symbol===row.symbol),stock:stocks.find(r=>r.symbol===row.symbol)};
   });
   const holdingsPricesComplete = preview.intelligence.total !== null;
-  const holdingsMarketValue = holdingsPricesComplete ? preview.intelligence.knownSubtotal : null;
-  const holdingsInvestedValue = holdingCards.reduce((sum,r)=>sum+(r.invested??0),0);
-  const holdingsPnl = holdingsPricesComplete && holdingCards.every(r=>r.pnl!==null)
-    ? holdingCards.reduce((sum,r)=>sum+(r.pnl??0),0) : null;
+  const holdingsMarketValue = preview.intelligence.coverage.valued ? preview.intelligence.knownSubtotal : null;
+  const holdingsInvestedValue = preview.intelligence.acquisitionSubtotal;
+  const holdingsPnl = preview.intelligence.unrealizedPnl;
   const holdingsPnlPct = holdingsPnl !== null && holdingsInvestedValue > 0 ? holdingsPnl / holdingsInvestedValue : null;
   const modeledHoldingCount = holdingCards.filter((holding) => holding.planRow && holding.planRow.targetWeight > 0).length;
 
@@ -595,7 +594,7 @@ export function TradePlanPage() {
   return (
     <div className="space-y-6">
       <Card title="Personal proposal eligibility" subtitle={preview.intelligence.proposalEligible ? "Verified inputs available" : "WITHHELD · independently supported observations remain available"}>
-        <p className="text-sm">{preview.intelligence.reasons.join(" · ") || "Portfolio and target constraints checked."}</p>
+        <p className="text-sm">{preview.intelligence.proposalEligible ? "Portfolio and target constraints checked." : "A personal proposal requires verified prices, eligible targets, and sufficient portfolio evidence."}</p>
         <p className="mt-2 text-xs">Costs are illustrative. Estimated buy costs {formatCurrency(preview.intelligence.costs.buyCost)} · sell costs {formatCurrency(preview.intelligence.costs.sellCost)} · unsettled sale proceeds {formatCurrency(preview.intelligence.costs.unsettledNetSale)}.</p>
         <p className="text-xs">Snapshot {preview.intelligence.provenance.snapshotId ?? "unavailable"} · portfolio version {portfolioVersion ?? "unavailable"}.</p>
         <button type="button" onClick={handleSaveProposal} disabled={planEdited || !preview.intelligence.proposalEligible || !executableRows.length} className="mt-2 rounded border px-3 py-2 text-sm disabled:opacity-50">Save eligible proposal</button>
@@ -820,8 +819,9 @@ export function TradePlanPage() {
                 <div className="space-y-3">
                   <div className="grid gap-3 sm:grid-cols-3">
                     <div className="rounded-lg border border-slate-200 bg-white p-3">
-                      <p className="text-xs font-semibold text-slate-500">Holdings value</p>
+                      <p className="text-xs font-semibold text-slate-500">Known market subtotal · {preview.intelligence.coverage.valued}/{preview.intelligence.coverage.total} holdings</p>
                       <p className="mt-1 text-lg font-bold text-slate-950">{formatCurrency(holdingsMarketValue)}</p>
+                      <p className="mt-1 text-xs text-slate-600">Invested amount {formatCurrency(preview.intelligence.costedHoldings ? holdingsInvestedValue : null)} · {preview.intelligence.costedHoldings}/{preview.intelligence.coverage.total} acquisition costs</p>
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-white p-3">
                       <p className="text-xs font-semibold text-slate-500"><TermTooltip term="unrealized pnl">Unrealized P&L</TermTooltip></p>
@@ -1044,8 +1044,8 @@ export function TradePlanPage() {
                       <p className="mt-1 text-sm font-bold text-slate-950">{snapshot.latestMonth}</p>
                     </div>
                     <div className="rounded-lg bg-white/75 p-3">
-                      <p className="text-xs font-semibold text-slate-500">Risk mode</p>
-                      <p className="mt-1 text-sm font-bold text-slate-950">{dailyRisk.executionMode}</p>
+                      <p className="text-xs font-semibold text-slate-500">Personal proposal</p>
+                      <p className="mt-1 text-sm font-bold text-slate-950">{preview.intelligence.proposalEligible ? "Eligible for review" : "Withheld"}</p>
                     </div>
                     <div className="rounded-lg bg-white/75 p-3">
                       <p className="text-xs font-semibold text-slate-500">Why</p>
@@ -1054,7 +1054,7 @@ export function TradePlanPage() {
                   </div>
                   <div className="mt-4 flex items-start gap-2 text-xs font-medium leading-5 text-slate-600">
                     <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-                    Prices move during the day. Use the buy zone as a limit area. If the stock trades above the zone, wait or re-check; do not chase just because the table had a lower reference price.
+                    {preview.intelligence.proposalEligible ? "Review price dates and sizing constraints before acting." : "Dated observations can inform research while executable quantities remain unavailable."}
                   </div>
                   <div className="mt-5 grid gap-3 md:grid-cols-2">
                     <button

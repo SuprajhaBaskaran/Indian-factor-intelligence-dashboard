@@ -112,6 +112,8 @@ def authorized_rows(contents, evidence, start, end, checksum):
         raise ValueError("Source, usage basis and matching source checksum are required")
     sessions = {session(day) for day in evidence["sessions"]}
     mappings = evidence["identity_mappings"]
+    strict = evidence.get("qualification_schema") == 1
+    closes = qualified_session_closes(evidence, start, end, sessions) if strict else {}
     scope = set(evidence["security_ids"])
     rows = []
     for row in csv.DictReader(io.StringIO(contents.decode("utf-8-sig"))):
@@ -125,12 +127,43 @@ def authorized_rows(contents, evidence, start, end, checksum):
         if len(matches) != 1 or matches[0]["isin"] != isin:
             raise ValueError(f"Unverified symbol/ISIN mapping: {symbol} {isin} {day}")
         stamp = timestamp(row["available_at"])
+        if strict:
+            mapping = matches[0]
+            reverse = [m for m in mappings if m["isin"] == isin and m["start"] <= day <= m["end"]]
+            if (len(reverse) != 1 or mapping.get("series") != "EQ" or mapping.get("instrument_type") != "equity"
+                    or not mapping.get("source") or timestamp(mapping["available_at"]) > stamp):
+                raise ValueError(f"Ambiguous or late identity evidence: {symbol} {day}")
+            if stamp < closes[day]:
+                raise ValueError(f"Final observation precedes session close: {day}")
         from chronology import IST
         if stamp.astimezone(IST).date().isoformat() < day:
             raise ValueError(f"Price marked available before its session: {day}")
         rows.append((isin, day, symbol, *validate_ohlcv(row), row["available_at"],
                      evidence["source"], "dated_isin_eq", checksum))
     return rows
+
+
+def qualified_session_closes(evidence, start, end, sessions):
+    """Validate a complete reviewed cash-market calendar, including closed days."""
+    from datetime import date, timedelta
+    from chronology import IST
+    rows = {}
+    closes = {}
+    for row in evidence["calendar"]:
+        day = session(row["date"])
+        if day in rows or not row.get("source") or row.get("status") not in {"closed", "regular", "special"}:
+            raise ValueError(f"Invalid calendar evidence: {day}")
+        rows[day] = row
+        if row["status"] != "closed":
+            close = timestamp(row["close"])
+            if close.astimezone(IST).date().isoformat() != day:
+                raise ValueError(f"Close does not match exchange session: {day}")
+            closes[day] = close
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    expected = {(first + timedelta(days=i)).isoformat() for i in range((last-first).days+1)}
+    if not expected <= rows.keys() or sessions != set(closes):
+        raise ValueError("Calendar has missing dates or inconsistent session scope")
+    return closes
 
 
 def main():

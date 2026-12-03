@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "test:portfolio": "node scripts/test_portfolio_frontend.mjs",
-    "test:monitoring": "node scripts/test_replacements_notifications.mjs"
+    "test:monitoring": "node scripts/test_replacements_notifications.mjs",
+    "build:release": "node scripts/build_release.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",
@@ -38,6 +39,10 @@
     "vite": "^5.4.2"
   },
   "overrides": {
-    "ws": "8.21.0"
+    "ws": "8.23.0",
+    "cross-spawn": "7.1.0"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

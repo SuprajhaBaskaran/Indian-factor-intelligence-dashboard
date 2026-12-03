@@ -1,6 +1,6 @@
 import { Card, StatCard, Badge, RegimeBadge, DecisionBadge } from "@/components/UI";
 import { UniverseCoverage } from "@/components/UniverseCoverage";
-import { getEodRefreshStatus, getLangGraphRunReport, formatNumber, formatPercent } from "@/lib/data";
+import { getEodRefreshStatus, getLangGraphRunReport, getSnapshotStatus, formatNumber, formatPercent } from "@/lib/data";
 import { AlertTriangle, CheckCircle, DatabaseZap, GitBranch, Newspaper, ShieldCheck } from "lucide-react";
 
 function valueOrDash(value: unknown) {
@@ -10,6 +10,12 @@ function valueOrDash(value: unknown) {
 }
 
 export function ModelReportPage() {
+  const selected = getSnapshotStatus();
+  if (selected && !selected.manifest.artifacts.langgraph_run_report) {
+    return <Card title="LangGraph Model Report">
+      <p className="text-sm text-slate-600">No graph run report was published with this snapshot.</p>
+    </Card>;
+  }
   const report = getLangGraphRunReport();
   const eod = getEodRefreshStatus();
   const snapshot = report.latest_snapshot ?? {};

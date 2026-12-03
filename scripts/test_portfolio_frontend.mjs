@@ -38,6 +38,17 @@ try {
     assert.equal(r.valuation,"partial");assert.equal(r.knownSubtotal,100);assert.equal(r.total,null);
     assert.ok(r.rows.every(row=>row.weight===null));
   });
+  await check("recorded acquisition cost survives missing prices and P&L stays unavailable",()=>{
+    const {request,context}=simulationInputs("Missing quote");
+    const result=evaluatePortfolio({...request,holdings:[{symbol:"SIM-ALPHA",quantity:2,avgPrice:55}]},context);
+    assert.equal(result.acquisitionCost,110);
+    assert.equal(result.acquisitionSubtotal,110);
+    assert.equal(result.costedHoldings,1);
+    assert.equal(result.coverage.valued,0);
+    assert.equal(result.unrealizedPnl,null);
+    assert.equal(result.total,null);
+    assert.equal(result.proposalEligible,false);
+  });
   await check("whole shares, weighted costs, unknown costs, CSV row issues",()=>{
     assert.equal(validateHoldings([{symbol:"TEST",quantity:.5}]).rejected[0].reason,"INVALID_WHOLE_SHARE_QUANTITY");
     assert.equal(validateHoldings([{symbol:"TEST",quantity:2,avgPrice:30},{symbol:"TEST",quantity:1,avgPrice:60}]).holdings[0].avgPrice,40);

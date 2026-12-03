@@ -21,8 +21,8 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
     let cancelled = false;
     userData.getPortfolioState().then(({holdings:savedHoldings,cash:savedCash,version}) => {
       if (!cancelled) { setHoldings(savedHoldings); setCash(savedCash); setVersion(version); setLoading(false); }
-    }).catch((err: unknown) => {
-      if (!cancelled) { setError(err instanceof Error ? err.message : "Could not load portfolio."); setLoading(false); }
+    }).catch(() => {
+      if (!cancelled) { setError("Your saved portfolio could not be loaded."); setLoading(false); }
     });
     return () => { cancelled = true; };
   }, [userData]);
@@ -31,11 +31,8 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
   const holdingsRows = result.rows.filter(row => row.quantity > 0);
   const missingPrices = result.unpriced;
   const portfolioValueAvailable = result.total !== null;
-  const investedValue = portfolioValueAvailable ? result.investedSubtotal : null;
-  const totalCostBasis = holdingsRows.reduce((sum,r)=>sum+(r.avgPrice??0)*r.quantity,0);
-  const totalPnl = portfolioValueAvailable && holdingsRows.length && holdingsRows.every(r=>r.pnl!==null)
-    ? holdingsRows.reduce((sum,r)=>sum+(r.pnl??0),0) : null;
-  const totalPnlPct = totalPnl !== null && totalCostBasis > 0 ? totalPnl/totalCostBasis : null;
+  const totalPnl = result.unrealizedPnl;
+  const totalPnlPct = totalPnl !== null && result.acquisitionCost ? totalPnl/result.acquisitionCost : null;
 
   return (
     <div className="space-y-6">
@@ -45,16 +42,16 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
       </div>
       {loading && <p role="status" className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-500">Loading your portfolio…</p>}
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-      {!loading && !error && missingPrices.length > 0 && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Current value and return are unavailable for {missingPrices.length} holding{missingPrices.length === 1 ? "" : "s"} because no usable price is present. Known dated subtotal: {formatCurrency(result.knownSubtotal)}. Exact weights and total are withheld.</div>}
+      {!loading && !error && missingPrices.length > 0 && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Current value and return are unavailable for {missingPrices.length} holding{missingPrices.length === 1 ? "" : "s"} because no usable price is present. {result.coverage.valued ? `Known market subtotal: ${formatCurrency(result.knownSubtotal)}.` : "No holdings have a usable price."} Exact weights and total are withheld.</div>}
 
       {/* ── PORTFOLIO SUMMARY ────────────────────────────────────────────── */}
       {!loading && !error && holdings.length === 0 && cash === 0 && <div className="rounded-xl border border-dashed border-slate-200 bg-white p-5 text-sm text-slate-600"><p className="font-semibold text-slate-900">Your portfolio is empty</p><p className="mt-1">{journey === "new-investor" ? "This is normal before your first buy. My Plan can read your amount, explain whether the model says buy or wait, and save the draft." : "Add or import your current holdings in My Plan to compare them with the model."}</p><div className="mt-4 grid gap-3 md:grid-cols-3"><InfoTile label="Before holdings" value="No P&L yet" detail="The app cannot assess gains, weights, or trade values until a holding is saved." /><InfoTile label="First step" value="Use My Plan" detail="Generate a draft recommendation or add the stocks you already own." /><InfoTile label="After saving" value="Portfolio comparison" detail="This page compares your weights with the model target weights." /></div>{onNavigate && <button type="button" onClick={() => onNavigate("trade-plan")} className="mt-4 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700">Go to My Plan</button>}</div>}
       {!loading && !error && (holdings.length > 0 || cash > 0) && <>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Invested</p>
-          <p className="mt-1 text-2xl font-bold text-slate-900">{portfolioValueAvailable ? formatCurrency(investedValue) : "Unavailable"}</p>
-          <p className="mt-1 text-xs text-slate-500">{holdings.length} stocks</p>
+          <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Invested amount</p>
+          <p className="mt-1 text-2xl font-bold text-slate-900">{result.costedHoldings ? formatCurrency(result.acquisitionSubtotal) : "Unavailable"}</p>
+          <p className="mt-1 text-xs text-slate-500">Acquisition cost · {result.costedHoldings}/{result.coverage.total} holdings</p>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Portfolio valuation</p>
@@ -73,7 +70,7 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Available Cash</p>
           <p className="mt-1 text-2xl font-bold text-slate-900">{formatCurrency(cash)}</p>
-          <p className="mt-1 text-xs text-slate-500">Free to invest</p>
+          <p className="mt-1 text-xs text-slate-500">Recorded cash</p>
         </div>
       </div>
 
@@ -88,6 +85,7 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
               { key: "avgPrice", label: "Avg Price", align: "right" },
               { key: "latestPrice", label: "Observed EOD quote", align: "right" },
               { key: "currentValue", label: "Value", align: "right" },
+              { key: "weight", label: "Portfolio weight", align: "right" },
               { key: "pnl", label: "P&L", align: "right" },
               { key: "action", label: "Proposal", align: "center" },
               { key: "review", label: "Holding review" },
@@ -103,13 +101,14 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
               avgPrice: formatCurrency(row.avgPrice),
               latestPrice: `${formatCurrency(row.price===null?null:row.price/100)} · ${row.quote.session_date??"date unavailable"} · ${row.quote.freshness}`,
               currentValue: formatCurrency(row.observedValue),
+              weight: row.weight === null ? "Unavailable" : formatPercent(row.weight, 2),
               pnl: (
                 <span className={row.pnl === null ? "text-slate-500" : row.pnl >= 0 ? "text-emerald-600" : "text-red-600"}>
                   {row.pnl === null ? "Unavailable" : `${row.pnl >= 0 ? "+" : ""}${formatCurrency(row.pnl)}`}
                 </span>
               ),
               action: row.action==="WITHHELD" ? "WITHHELD" : <SignalBadge signal={row.action} />,
-              review: <div>{row.review.replaceAll("_"," ")}<p className="text-xs text-slate-500">{row.health.reasonCodes.join(" · ")}</p>
+              review: <div>{row.review.replaceAll("_"," ")}
                 {onNavigate&&<button className="text-xs text-blue-800 underline" onClick={()=>onNavigate("stock-inspector",row.symbol)}>Compare alternatives</button>}</div>,
             }))}
           />
@@ -121,6 +120,16 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
           </div>
         )}
       </Card>
+
+      {result.weightBasis !== "unavailable" && holdingsRows.length > 0 && (
+        <Card title="Sector concentration" subtitle={result.weightBasis === "same_session_observation"
+          ? "Weights use dated closes from the same session and include recorded cash in the denominator."
+          : "Weights include recorded cash in the denominator."}>
+          <Table columns={[{key:"sector",label:"Sector"},{key:"weight",label:"Portfolio weight",align:"right"}]}
+            data={Object.entries(result.sectors).filter(([,weight]) => weight > 0).sort((a,b) => b[1]-a[1])
+              .map(([sector,weight]) => ({sector,weight:formatPercent(weight,2)}))} />
+        </Card>
+      )}
 
       {/* ── MODEL VS YOUR PORTFOLIO ──────────────────────────────────────── */}
       {holdingsRows.some(r=>r.drift!==null) && (

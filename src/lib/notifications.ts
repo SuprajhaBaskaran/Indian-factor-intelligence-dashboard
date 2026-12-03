@@ -3,7 +3,7 @@ import type { compareReplacements } from "./replacement";
 
 export const alertRule = "monitor-v1";
 export const categories = ["HOLDING_DETERIORATION","ELEVATED_VOLATILITY","RELATIVE_UNDERPERFORMANCE","DRAWDOWN_REVIEW",
-  "HOLDING_CONCENTRATION","SECTOR_CONCENTRATION","REGIME_CHANGE","FACTOR_ALIGNMENT_CHANGE","ALTERNATIVE_REVIEW",
+  "HOLDING_CONCENTRATION","SECTOR_CONCENTRATION","DATED_HOLDING_CONCENTRATION","DATED_SECTOR_CONCENTRATION","ALLOCATION_DEVIATION","REGIME_CHANGE","FACTOR_ALIGNMENT_CHANGE","ALTERNATIVE_REVIEW",
   "ISSUER_NEWS","DATA_STALE","DATA_UNAVAILABLE"] as const;
 type Category = typeof categories[number];
 type Severity = "information" | "review" | "warning" | "critical";
@@ -27,20 +27,13 @@ export function monitorPortfolio(request: PortfolioRequest, context: PortfolioCo
     signals.push({category,subject,active,severity,observedAt,detail,value,threshold,token});
   const expected = context.cutoff;
   if (!expected) return signals;
-  emit("DATA_UNAVAILABLE","portfolio", !context.strategic.verified || !context.quoteClock || !request.version && request.version!==0,
+  const incompleteQuotes=[...symbols].some(symbol=>!currentEligibleQuote(context.quote(symbol),
+    request.holdings.find(holding=>holding.symbol===symbol),context));
+  emit("DATA_UNAVAILABLE","portfolio", incompleteQuotes || !context.strategic.verified || !context.quoteClock || request.version===null,
     result.valuation==="unavailable" || result.valuation==="partial"?"warning":"review",expected,
     "Verified portfolio, exchange-session or finalized target evidence is incomplete.");
   for (const symbol of symbols) {
-    const quote = context.quote(symbol);
     const held = result.rows.find(row=>row.symbol===symbol && row.quantity>0);
-    if (quote.session_date && (quote.freshness==="stale" || (context.quoteClock &&
-        Date.parse(context.now)>Date.parse(context.quoteClock.verifiedThrough)))) {
-      emit("DATA_STALE",symbol,true,"review",quote.session_date,"Quote freshness has expired.");
-    } else if (quote.session_date && quote.freshness==="fresh" && context.quoteClock) {
-      emit("DATA_STALE",symbol,false,"review",quote.session_date,"Quote is current.");
-    }
-    emit("DATA_UNAVAILABLE",symbol,!currentEligibleQuote(quote,request.holdings.find(h=>h.symbol===symbol),context),"review",expected,
-      "A verified valuation quote is unavailable for this security.");
     if (!held) continue;
     const health = held.health;
     const last = health.indicators.find(row=>row.key==="return20")?.window[1];
@@ -50,7 +43,7 @@ export function monitorPortfolio(request: PortfolioRequest, context: PortfolioCo
     if (last && health.status!=="INSUFFICIENT_EVIDENCE" && monthly!==null && drawdown!==null &&
       (deterioration || monthly>-.03 && drawdown>-.14)) emit("HOLDING_DETERIORATION",symbol,
       deterioration,health.status==="ELEVATED_RISK"?"warning":"review",last,
-      health.reasonCodes.join(", "),monthly,health.thresholds.weakening);
+      "Verified price history crossed the holding review threshold.",monthly,health.thresholds.weakening);
     const rules = [
       ["ELEVATED_VOLATILITY","volatility20",.035, .028, 1],
       ["RELATIVE_UNDERPERFORMANCE","relativeStrength20",-6,-4,-1],
@@ -64,16 +57,21 @@ export function monitorPortfolio(request: PortfolioRequest, context: PortfolioCo
         emit(category,symbol,value*direction>=enter*direction,"review",item.window[1],item.definition,value,enter);
       }
     }
-    if (result.weightBasis==="verified_current" && held.weight!==null && held.quote.session_date) {
+    if (result.weightBasis!=="unavailable" && held.weight!==null && held.quote.session_date) {
       const cap=result.limits.holding;
-      if (held.weight>cap || held.weight<cap-.005) emit("HOLDING_CONCENTRATION",symbol,held.weight>cap,
-        held.weight>cap+.03?"warning":"review",held.quote.session_date,"Holding weight exceeds the configured risk limit.",held.weight,cap);
+      if (held.weight>cap || held.weight<cap-.005) emit(result.weightBasis==="verified_current"?"HOLDING_CONCENTRATION":"DATED_HOLDING_CONCENTRATION",symbol,held.weight>cap,
+        held.weight>cap+.03?"warning":"review",held.quote.session_date,"Holding weight on the stated observation date crosses the configured concentration limit.",held.weight,cap);
+    }
+    if(held.drift!==null && held.quote.session_date){
+      const deviation=Math.abs(held.drift);
+      if(deviation>=.02 || deviation<.015) emit("ALLOCATION_DEVIATION",symbol,deviation>=.02,"review",held.quote.session_date,
+        "Observed holding weight is more than two percentage points from the verified model target.",deviation,.02);
     }
   }
-  if (result.weightBasis==="verified_current") for (const [sector,weight] of Object.entries(result.sectors)) {
+  if (result.weightBasis!=="unavailable") for (const [sector,weight] of Object.entries(result.sectors)) {
     const cap=result.limits.sector;
-    if (sector!=="Unknown" && (weight>cap || weight<cap-.01)) emit("SECTOR_CONCENTRATION",sector,weight>cap,
-      weight>cap+.05?"warning":"review",context.quoteClock?.expectedSession??expected,"Sector weight exceeds the configured risk limit.",weight,cap);
+    if (sector!=="Unknown" && (weight>cap || weight<cap-.01)) emit(result.weightBasis==="verified_current"?"SECTOR_CONCENTRATION":"DATED_SECTOR_CONCENTRATION",sector,weight>cap,
+      weight>cap+.05?"warning":"review",result.rows.find(row=>row.quantity>0)?.quote.session_date??expected,"Sector weight on the stated date crosses the concentration limit.",weight,cap);
   }
   for (const symbol of symbols) for (const article of context.history(symbol).issuerEvidence??[]) {
     if (context.quote(symbol).verification==="verified" && article.url && article.title) emit("ISSUER_NEWS",symbol,true,"information",article.publishedAt,"Verified issuer match · "+article.title,null,null,article.url);
@@ -106,10 +104,10 @@ export function transitionAlerts(previous: Alert[], signals: Signal[], context: 
   const keyFor=(s:Signal)=>JSON.stringify([s.category,s.subject,boundary(s)?s.token??"":null]);
   let rows = previous.map(row=>{
     const left = tracked && (
-      (["HOLDING_DETERIORATION","ELEVATED_VOLATILITY","RELATIVE_UNDERPERFORMANCE","DRAWDOWN_REVIEW","HOLDING_CONCENTRATION","ALTERNATIVE_REVIEW"].includes(row.category)
+      (["HOLDING_DETERIORATION","ELEVATED_VOLATILITY","RELATIVE_UNDERPERFORMANCE","DRAWDOWN_REVIEW","HOLDING_CONCENTRATION","DATED_HOLDING_CONCENTRATION","ALLOCATION_DEVIATION","ALTERNATIVE_REVIEW"].includes(row.category)
         && !(tracked.holdings??tracked.symbols).includes(row.subject)) ||
       (["DATA_STALE","DATA_UNAVAILABLE"].includes(row.category) && row.subject!=="portfolio" && !tracked.symbols.includes(row.subject)) ||
-      (row.category==="SECTOR_CONCENTRATION" && !tracked.sectors.includes(row.subject)));
+      (["SECTOR_CONCENTRATION","DATED_SECTOR_CONCENTRATION"].includes(row.category) && !tracked.sectors.includes(row.subject)));
     return left && row.status==="active" ? {...row,status:"superseded" as const,endedAt:now} : row;
   });
   for (const signal of signals) {

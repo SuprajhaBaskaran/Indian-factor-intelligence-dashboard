@@ -1,12 +1,19 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "npm install",
-  "buildCommand": "npm run build",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build:release",
   "outputDirectory": "dist",
-  "rewrites": [
+  "routes": [
     {
-      "source": "/(.*)",
-      "destination": "/index.html"
+      "handle": "filesystem"
+    },
+    {
+      "src": "^/(data|assets|research-baseline)(/.*)?$",
+      "status": 404
+    },
+    {
+      "src": "^/(|market|portfolio|plan|stock|notifications|research|trust|admin-status)/?$",
+      "dest": "/index.html"
     }
   ]
 }

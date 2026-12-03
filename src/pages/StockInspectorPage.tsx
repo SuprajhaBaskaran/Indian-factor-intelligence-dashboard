@@ -1,8 +1,9 @@
+import { monthlyPriceResearch } from "@/lib/monthlyPriceResearch";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { Badge, Card, SignalBadge, Table } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
-import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getObservedQuote, getDailyStockPrices, getStockPrices, getStockSymbols, getStocks } from "@/lib/data";
+import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getObservedQuote, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory } from "@/lib/data";
 import { buildTradePlan, formatCurrency, snapshotPortfolioContext } from "@/lib/product";
 import { useAuth } from "@/lib/auth";
 import { readUserExperience } from "@/lib/userExperience";
@@ -15,12 +16,14 @@ import type { StockPricePoint, StockSignalEvent } from "@/types";
 type StockSearchRow = {
   symbol: string;
   name: string;
+  rawSymbol?: string;
+  isin?: string;
   sector: string;
-  source: "recommendation" | "research";
   hasPriceData: boolean;
 };
 
 export function StockInspectorPage() {
+  const historical=import.meta.env.VITE_HISTORICAL_PRESENTATION === "1";
   const userData = useUserData();
   const {user} = useAuth();
   const experience = user ? readUserExperience(user.id) : null;
@@ -36,44 +39,43 @@ export function StockInspectorPage() {
     }).catch(() => { if (!cancelled) { setHoldingsError(true); setHoldingsLoading(false); } });
     return () => { cancelled = true; };
   }, [userData]);
-  const symbols = getStockSymbols();
+  const priceCoverage = getMonthlyPriceCoverage();
   const stockNames = getStocks();
   const nifty500Audit = getNifty500DataAudit();
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
   const [recommendationMode, setRecommendationMode] = useState<"nifty200" | "nifty500">("nifty500");
-  const [symbol, setSymbol] = useState(()=>new URLSearchParams(window.location.search).get("symbol")??"");
+  const [symbol, setSymbol] = useState(()=>new URLSearchParams(window.location.search).get("symbol")??(historical?"RELIANCE":""));
   const [search, setSearch] = useState(symbol);
-  const normalized = symbol.trim().toUpperCase();
-  const priceCoveredSymbols = useMemo(() => new Set(symbols.map((item) => item.replace(/-/g, "").toUpperCase())), [symbols]);
-  const stockSearchRows = useMemo(() => {
-    const bySymbol = new Map<string, StockSearchRow>();
-    stockNames
-      .filter((stock) => symbols.includes(stock.symbol))
-      .forEach((stock) => bySymbol.set(stock.symbol, { ...stock, source: "recommendation", hasPriceData: true }));
-    nifty500Rows.forEach((row) => {
-      if (!bySymbol.has(row.symbol)) {
-        bySymbol.set(row.symbol, {
-          symbol: row.symbol,
-          name: row.companyName,
-          sector: row.industry,
-          source: "research",
-          hasPriceData: row.hasMonthlyPrice || priceCoveredSymbols.has(row.symbol),
-        });
-      }
+  const inputSymbol = symbol.trim().toUpperCase();
+  const discoveryRow = nifty500Rows.find((item) => [item.symbol, item.rawSymbol, item.isin].includes(inputSymbol));
+  const normalized = discoveryRow?.symbol ?? inputSymbol;
+  const stockSearchRows: StockSearchRow[] = stockNames.map((stock) => ({
+    ...stock,
+    hasPriceData: priceCoverage.has(stock.symbol.replace(/-/g, "")),
+  }));
+  const bySymbol = new Map(stockSearchRows.map((stock) => [stock.symbol, stock]));
+  for (const member of nifty500Rows) {
+    const existing = bySymbol.get(member.symbol);
+    bySymbol.set(member.symbol, {
+      symbol: member.symbol, rawSymbol: member.rawSymbol, isin: member.isin,
+      name: member.companyName || existing?.name || member.symbol,
+      sector: existing?.sector ?? member.industry,
+      hasPriceData: priceCoverage.has(member.symbol),
     });
-    return Array.from(bySymbol.values()).sort((a, b) => a.symbol.localeCompare(b.symbol));
-  }, [nifty500Rows, priceCoveredSymbols, stockNames, symbols]);
+  }
+  const searchableStocks = [...bySymbol.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
   const query = search.trim().toLowerCase();
+  const searchFields = (stock: StockSearchRow) =>
+    [stock.symbol, stock.rawSymbol, stock.isin, stock.name, stock.sector].map((field) => field?.toLowerCase() ?? "");
+  const exactMatch = (stock: StockSearchRow) => searchFields(stock).includes(query);
   const searchResults = query
-    ? stockSearchRows
-      .filter((stock) => `${stock.symbol} ${stock.name} ${stock.sector}`.toLowerCase().includes(query))
-      .slice(0, 40)
-    : stockSearchRows;
-  const discoveryRow = nifty500Rows.find((item) => item.symbol === normalized);
+    ? searchableStocks.filter((stock) => searchFields(stock).some((field) => field.includes(query)))
+      .sort((a, b) => Number(exactMatch(b)) - Number(exactMatch(a))).slice(0, 40)
+    : searchableStocks;
   const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
   const row = preview.rows.find((item) => item.symbol === normalized);
-  const selectedSearchStock = stockSearchRows.find((item) => item.symbol === normalized);
+  const selectedSearchStock = bySymbol.get(normalized);
   const recommendationUniverse = recommendationUniverses?.universes[recommendationMode] || null;
   const recommendationRows = recommendationUniverse?.rows.slice(0, recommendationMode === "nifty200" ? 60 : 100) || [];
   const nifty200Examples = recommendationUniverses?.universes.nifty200.rows
@@ -84,19 +86,41 @@ export function StockInspectorPage() {
   const signals = useMemo(() => getSignalEvents(normalized).slice(-20).reverse(), [normalized]);
   const prices = getStockPrices(normalized);
   const latestPricePoint = prices[prices.length - 1];
+  const monthlyResearch=monthlyPriceResearch(normalized);
+  const [showResearchRank,setShowResearchRank]=useState(false);
+  const [factorLoad,setFactorLoad]=useState<"idle"|"loading"|"ready"|"error">("idle");
+  const archivedFactors=factorLoad==="ready"?getFactorBaskets().filter(row=>row.symbol===normalized):[];
+  const factorMonth=archivedFactors.map(row=>row.month).sort().at(-1);
+
+  const researchRank=useMemo(()=>{
+    if(!showResearchRank) return null;
+    const histories=nifty500Rows.flatMap(member=>{
+      const analysis=monthlyPriceResearch(member.symbol);
+      return analysis?[{symbol:member.symbol,...analysis}]:[];
+    });
+    const end=histories.map(row=>row.end).sort().at(-1);
+    const rows=histories.filter(row=>row.end===end).sort((a,b)=>b.momentum-a.momentum||a.symbol.localeCompare(b.symbol));
+    return {end,rows};
+  },[showResearchRank,nifty500Rows]);
   const hasVerifiedPriceHistory = prices.some((price) => Number(price.close ?? NaN) > 0);
   const context = snapshotPortfolioContext();
   const health = preview.intelligence.rows.find(item=>item.symbol===normalized)?.health ??
     assessHoldingHealth(context.history(normalized),context.cutoff??context.now);
   const quote = getObservedQuote(normalized);
   const latestPrice = quote.raw_price;
-  const observedDaily = getDailyStockPrices(normalized);
+  const observedDaily = getDailyStockPrices(normalized)
+    .filter((point) => Number.isFinite(point.close) && point.close > 0)
+    .sort((a, b) => a.session_date.localeCompare(b.session_date));
+  const recentCloses = observedDaily.slice(-20);
+  const hasTwentyDistinctCloses = recentCloses.length === 20 &&
+    new Set(recentCloses.map((point) => point.session_date)).size === 20;
+  const recentPrices = recentCloses.map((point) => point.close);
   const priceSource = quote.session_date
     ? `Observed EOD ${quote.session_date} · ${quote.freshness} freshness · ${quote.verification}`
     : "Observed EOD quote unavailable";
   const stockReadiness = row
     ? "trade-ready"
-    : discoveryRow?.hasMonthlyPrice || hasVerifiedPriceHistory
+    : hasVerifiedPriceHistory || observedDaily.length > 0
       ? "research-only"
       : discoveryRow
         ? "needs-data"
@@ -135,12 +159,12 @@ export function StockInspectorPage() {
         </div>
       </div>
 
-      {normalized&&<ReplacementPanel key={normalized} held={normalized} universe={replacementUniverse()}
+      {!historical&&normalized&&<ReplacementPanel key={normalized} held={normalized} universe={replacementUniverse()}
         context={snapshotPortfolioContext()} request={{holdings,cash,version,preference:experience?.riskPreference??"moderate"}} />}
 
       <Card
-        title="AI Recommendations"
-        subtitle="Choose the recommendation universe. Nifty 200 is the validated portfolio model; Nifty 500 is a broader real-price candidate scan."
+        title={historical?"Archived model and discovery lists":"AI Recommendations"}
+        subtitle="Choose the recommendation universe. Nifty 200 is the validated portfolio model; Nifty 500 shows an archived price-based ranking. Use Search Stocks to see coverage in the selected snapshot."
       >
         <div className="mb-4 grid gap-2 sm:grid-cols-2">
           {observedDaily.length > 0 && (
@@ -158,7 +182,7 @@ export function StockInspectorPage() {
       )}
       {[
             { id: "nifty200" as const, title: "Nifty 200 model basket", detail: "Validated monthly portfolio targets with factor sleeves and constraints." },
-            { id: "nifty500" as const, title: "Nifty 500 AI candidates", detail: "Weighted price-risk ensemble with Bayesian shrinkage for shorter histories." },
+            { id: "nifty500" as const, title: "Nifty 500 archived candidates", detail: "Archived price-risk ranking for discovery." },
           ].map((option) => (
             <button
               key={option.id}
@@ -180,6 +204,7 @@ export function StockInspectorPage() {
           <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
             <div className="rounded-xl bg-slate-50 p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{recommendationUniverse.label}</p>
+              {historical&&<p className="mt-1 text-xs text-slate-600">Archive date {recommendationUniverses?.generatedAt.slice(0,10)}</p>}
               <p className="mt-2 text-2xl font-bold text-slate-950">
                 {recommendationMode === "nifty500"
                   ? `${recommendationUniverse.topCandidateCount || 0} candidates`
@@ -238,7 +263,19 @@ export function StockInspectorPage() {
         )}
       </Card>
 
-      <Card title="Search Stocks" subtitle={`${stockSearchRows.length} stocks loaded. Try Nifty 200 model names such as ${nifty200Examples}; press Enter to open the first match.`}>
+      <Card title="Historical price momentum ranking"
+        subtitle="Ranks 3-month raw close movement across names with 13 consecutive month buckets at the same endpoint.">
+        <button type="button" className="rounded border px-3 py-2 text-sm" onClick={()=>setShowResearchRank(value=>!value)}>
+          {showResearchRank?"Hide ranking":"Calculate price-only ranking"}
+        </button>
+        {researchRank&&<div className="mt-3">
+          <p className="mb-2 text-sm">{researchRank.rows.length} securities evaluated{researchRank.end?" through "+researchRank.end:""}. Raw close movements can reflect corporate actions.</p>
+          {researchRank.rows.length>0&&<Table maxHeight="300px" columns={[{key:"rank",label:"Rank"},{key:"symbol",label:"Stock"},{key:"move",label:"3-month move"},{key:"vol",label:"Monthly volatility"},{key:"drawdown",label:"Raw drawdown"}]}
+            data={researchRank.rows.map((row,index)=>({rank:index+1,symbol:<button className="underline" onClick={()=>{setSymbol(row.symbol);setSearch(row.symbol);}}>{row.symbol}</button>,move:formatPercent(row.momentum),vol:formatPercent(row.volatility),drawdown:formatPercent(row.drawdown)}))}/>}
+        </div>}
+      </Card>
+
+      <Card title="Search Stocks" subtitle={`${searchableStocks.length} stocks loaded. Try Nifty 200 model names such as ${nifty200Examples}; press Enter to open the first match.`}>
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
@@ -249,6 +286,7 @@ export function StockInspectorPage() {
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter" && searchResults[0]) { event.preventDefault(); setSymbol(searchResults[0].symbol); setSearch(searchResults[0].symbol); } }}
             className="w-full rounded-lg border border-slate-300 py-3 pl-9 pr-3 text-sm font-semibold uppercase outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            aria-label="Search stocks by name, symbol or ISIN"
             placeholder={`Try Nifty 200: ${nifty200Examples}`}
           />
         </div>
@@ -271,8 +309,8 @@ export function StockInspectorPage() {
                   <p className="font-bold text-slate-950">{stock.symbol}</p>
                   <p className="mt-0.5 truncate text-xs text-slate-500">{stock.name}</p>
                 </div>
-                <Badge color={stock.source === "recommendation" ? "blue" : stock.hasPriceData ? "green" : "slate"} size="xs">
-                  {stock.source === "recommendation" ? "Model action" : stock.hasPriceData ? "Price history" : "Limited"}
+                <Badge color={stock.hasPriceData ? "green" : "slate"} size="xs">
+                  {stock.hasPriceData ? "Price history" : "Limited"}
                 </Badge>
               </div>
               <p className="mt-2 truncate text-xs text-slate-500">{stock.sector || "Sector unavailable"}</p>
@@ -330,6 +368,29 @@ export function StockInspectorPage() {
             )}
           </section>
 
+      {discoveryRow?.hasFactorBasketHistory&&<Card title="Archived factor observations"
+        subtitle="Scores and ranks recorded in the research basket history. Current factor eligibility requires separate evidence.">
+        {factorLoad!=="ready"&&<button type="button" className="rounded border px-3 py-2 text-sm"
+          disabled={factorLoad==="loading"} onClick={()=>{
+            setFactorLoad("loading");
+            void loadFactorBasketHistory().then(()=>setFactorLoad("ready"),()=>setFactorLoad("error"));
+          }}>{factorLoad==="loading"?"Loading scores…":"Load archived factor scores"}</button>}
+        {factorLoad==="error"&&<p role="alert" className="mt-2 text-sm">Archived scores could not be retrieved.</p>}
+        {factorLoad==="ready"&&(factorMonth?<Table columns={[{key:"factor",label:"Factor"},{key:"month",label:"Month"},{key:"score",label:"Recorded score"},{key:"rank",label:"Recorded rank"}]}
+          data={archivedFactors.filter(row=>row.month===factorMonth).map(row=>({factor:row.factor_name,
+          month:row.month,score:Number.isFinite(row.factor_score)?row.factor_score.toFixed(3):"—",rank:row.factor_rank??"—"}))}/>:
+          <p className="text-sm">The selected generation contains no archived factor rows for this stock.</p>)}
+      </Card>}
+
+      {monthlyResearch&&<Card title="Monthly price analytics" subtitle={monthlyResearch.start+" to "+monthlyResearch.end+" · raw monthly closes"}>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <Metric label="12-month raw move" value={formatPercent(monthlyResearch.change)} />
+          <Metric label="3-month momentum" value={formatPercent(monthlyResearch.momentum)} />
+          <Metric label="Monthly volatility" value={formatPercent(monthlyResearch.volatility)} />
+          <Metric label="Maximum raw drawdown" value={formatPercent(monthlyResearch.drawdown)} />
+        </div>
+      </Card>}
+
       {hasVerifiedPriceHistory ? (
         <Card title="Price Chart" subtitle="Real monthly prices with model action markers when available">
           <ModelSignalChart symbol={normalized} prices={prices} signals={signals} />
@@ -368,23 +429,33 @@ export function StockInspectorPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <Metric label={<TermTooltip term="price history">Price history</TermTooltip>} value={hasVerifiedPriceHistory ? "Available" : "Not loaded"} />
-              <Metric label="Months available" value={`${prices.length || discoveryRow.priceMonthCount}`} />
-              <Metric label="Last price month" value={latestPricePoint?.month || discoveryRow.lastPriceMonth || "Not available"} />
+              <Metric label="Months available" value={`${prices.length}`} />
+              <Metric label="Last price month" value={latestPricePoint?.month || "Not available"} />
               <Metric label="Latest close" value={latestPrice != null ? formatCurrency(latestPrice) : "Not available"} />
             </div>
           </div>
         </Card>
       )}
 
-      <Card title="Holding health" subtitle={`${health.status.replaceAll("_"," ")} · ${health.ruleVersion}`}>
+      {recentPrices.length > 0 && <Card title="Observed closing prices"
+        subtitle={`${recentCloses[0].session_date} to ${recentCloses.at(-1)?.session_date} · ${recentPrices.length} recorded closes`}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Metric label="Raw closing-price range"
+            value={`${formatCurrency(Math.min(...recentPrices))} to ${formatCurrency(Math.max(...recentPrices))}`} />
+          {hasTwentyDistinctCloses && <Metric label="Average of the last 20 recorded closes"
+            value={formatCurrency(recentPrices.reduce((sum, close) => sum + close, 0) / recentPrices.length)} />}
+        </div>
+        <p className="mt-3 text-sm text-slate-600">These price levels use the retained observations. Trading-session continuity and corporate-action adjustments are unverified for this summary.</p>
+      </Card>}
+
+      {import.meta.env.VITE_HISTORICAL_PRESENTATION !== "1" && (      <Card title="Holding health" subtitle={`${health.status.replaceAll("_"," ")} · ${health.ruleVersion}`}>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {health.indicators.map(i=><Metric key={i.key} label={i.definition}
-            value={i.value===null ? `Unavailable · ${i.reason}` : `${i.units==="percentage points"?i.value.toFixed(2)+" pp":formatPercent(i.value,2)} · ${i.quality.replaceAll("_"," ")} · ${i.observationCount} closes · ${i.window[0]} to ${i.window[1]}`} />)}
+            value={i.value===null ? "Unavailable · insufficient verified evidence" : `${i.units==="percentage points"?i.value.toFixed(2)+" pp":formatPercent(i.value,2)} · ${i.quality.replaceAll("_"," ")} · ${i.observationCount} closes · ${i.window[0]} to ${i.window[1]}`} />)}
         </div>
-        <p className="mt-3 text-xs">{health.reasonCodes.join(" · ")}</p>
         {health.issuerEvidence.map(item=><p key={item.url} className="mt-2 text-xs">{item.publishedAt} · {item.title}</p>)}
-      </Card>
-          {row && !holdingsLoading && !holdingsError ? (
+      </Card>)}
+          {!historical && (row && !holdingsLoading && !holdingsError ? (
         <Card title="Personal portfolio assessment" subtitle="Research review and eligible trade proposals are separate">
           <div className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
             <div className="rounded-xl bg-slate-50 p-4">
@@ -422,11 +493,11 @@ export function StockInspectorPage() {
         </Card>
       ) : (
         !discoveryRow && <Card title="Stock data not loaded">
-          <p className="text-sm leading-6 text-slate-600">{symbols.includes(normalized) ? "No current recommendation row or signal history is available for this stock in the loaded data." : "This stock is not present in the loaded dataset. Search the list above by symbol, company, or sector."}</p>
+          <p className="text-sm leading-6 text-slate-600">{(selectedSearchStock || hasVerifiedPriceHistory) ? "No current recommendation row or signal history is available for this stock in the loaded data." : "This stock is not present in the loaded dataset. Search the list above by symbol, company, or sector."}</p>
         </Card>
-      )}
+      ))}
 
-      <Card title="Model Signal History" subtitle="Past monthly model changes for the selected stock">
+      {(!historical||signals.length>0)&&<Card title="Model Signal History" subtitle="Past monthly model changes for the selected stock">
         <div className="mb-4 grid gap-3 md:grid-cols-3">
           <Readout label="Latest signal" value={latestSignal} detail="The most recent monthly model action for this symbol." />
           <Readout label="Weights" value="Previous -> current" detail="These are strategy target weights, not the number of shares you own." />
@@ -452,7 +523,7 @@ export function StockInspectorPage() {
           }))}
           emptyMessage="No monthly model action has been recorded for this symbol. Use the price chart for research; action appears when the model selects it."
         />
-      </Card>
+      </Card>}
     </div>
   );
 }

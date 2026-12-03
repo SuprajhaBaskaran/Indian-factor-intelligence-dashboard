@@ -102,6 +102,11 @@ export function evaluatePortfolio(request: PortfolioRequest, context: PortfolioC
   const held = rows.filter(r=>r.quantity>0);
   const unpriced = held.filter(r=>r.knownValue===null).map(r=>r.symbol);
   const knownSubtotal = held.reduce((sum,r)=>sum+(r.knownValue??0),0);
+  const costed = held.filter(row=>row.avgPrice!==null);
+  const acquisitionSubtotal = costed.reduce((sum,row)=>sum+(row.avgPrice??0)*row.quantity,0);
+  const acquisitionCost = costed.length===held.length && rejected.length===0 ? acquisitionSubtotal : null;
+  const unrealizedPnl = held.length>0 && unpriced.length===0 && acquisitionCost!==null
+    ? knownSubtotal/100-acquisitionCost : null;
   const valueKnown = validInput && unpriced.length === 0 && cash !== null && Number.isSafeInteger(knownSubtotal + cash);
   const nav = valueKnown && cash !== null ? knownSubtotal + cash : null;
   const valuation = !validInput ? "unavailable" : unpriced.length ? held.length === unpriced.length ? "unavailable" : "partial"
@@ -201,7 +206,9 @@ export function evaluatePortfolio(request: PortfolioRequest, context: PortfolioC
     simulation: context.simulation===true, valuation, knownSubtotal: knownSubtotal/100,
     total: nav===null ? null : nav/100, unpriced, rejected, coverage: {valued: held.length-unpriced.length,total:held.length},
     sectors, postWeights, weightBasis, cashWeight: weightBasis!=="unavailable" && nav && cash!==null ? cash/nav : null,
-    investedSubtotal: knownSubtotal/100, reviewCount: held.filter(r=>r.review.startsWith("REVIEW")).length,
+    investedSubtotal: knownSubtotal/100, acquisitionCost, acquisitionSubtotal, unrealizedPnl,
+    costedHoldings:costed.length, assessedHoldings:held.filter(r=>r.health.status!=="INSUFFICIENT_EVIDENCE").length,
+    reviewCount: held.filter(r=>r.review.startsWith("REVIEW")).length,
     elevatedWeight: weightBasis!=="unavailable" && nav ? held.filter(r=>r.review.startsWith("REVIEW")).reduce((sum,r)=>sum+(r.weight??0),0) : null,
     rows: rows.map(r=>({...r, reasonCodes:[...new Set([...r.reasonCodes,...reasons])],
       observedValue: r.knownValue===null ? null : r.knownValue/100,

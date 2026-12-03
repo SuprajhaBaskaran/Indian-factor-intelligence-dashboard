@@ -1,3 +1,5 @@
+import { LineChart } from "@/components/Charts";
+import { Table } from "@/components/UI";
 import type { ReactNode } from "react";
 import {
   Activity,
@@ -203,6 +205,7 @@ function toSectorReturn(row: { month: string; index_name: string; [key: string]:
 }
 
 export function MarketViewPage() {
+  if(import.meta.env.VITE_HISTORICAL_PRESENTATION==="1") return <HistoricalMarket />;
   const nifty200 = getMarketIndex("NIFTY 200");
   const vixRows = getMarketIndex("INDIA VIX");
   const macroData = getMacroData();
@@ -500,4 +503,38 @@ export function MarketViewPage() {
       </Card>
     </div>
   );
+}
+
+function HistoricalMarket() {
+  const series=getMarketIndex("NIFTY 200").filter(r=>r.index_name.toUpperCase()==="NIFTY 200" && typeof r.close==="number").slice(-12);
+  const month=series.at(-1)?.month;
+  const sectorHistory=getSectorIndex();
+  const sectorMonth=getLatestByMonth(sectorHistory)?.month;
+  const sectors=sectorHistory.flatMap(r=>r.month===sectorMonth && typeof r.return==="number" ? [{name:r.index_name,change:r.return}] : []).sort((a,b)=>b.change-a.change);
+  const macro=getMacroData();
+  const macroFields=[
+    ["India VIX","india_vix",""],["Policy repo","repo_rate","%"],["10-year yield","ten_year_yield","%"],
+    ["Consumer price index","cpi",""],["USD/INR","usd_inr",""],["Crude oil","crude_oil",""],
+  ] as const;
+  const summary=getNewsFeatures().filter(r=>typeof r.article_count==="number"&&r.article_count>0).at(-1);
+  const regime=getLatestRegime(),allocation=getLatestAllocation();
+  return <div className="space-y-5">
+    <h2 className="text-xl font-bold text-slate-900">Market</h2>
+    <Card title="Nifty 200 price index" subtitle={"Retained monthly observations through "+(month??"the selected snapshot")}>
+      {series.length>0&&<LineChart data={[{label:"Nifty 200",values:series.map(r=>r.close)}]} xLabels={series.map(r=>r.month)} yFormat={x=>formatNumber(x,0)}/>}
+    </Card>
+    {sectors.length>0&&<Card title="Sector performance" subtitle={sectorMonth+" monthly observations · "+sectors.filter(row=>row.change>0).length+" of "+sectors.length+" sectors rose"}>
+      <Table columns={[{key:"name",label:"Sector"},{key:"change",label:"Monthly move"}]}
+        data={sectors.map(row=>({name:row.name,change:formatPercent(row.change,2)}))}/>
+    </Card>}
+    <Card title="Macroeconomic observations" subtitle="Latest retained value for each series">
+      <Table columns={[{key:"name",label:"Indicator"},{key:"month",label:"Observation month"},{key:"value",label:"Value"}]}
+        data={macroFields.flatMap(([name,key,unit])=>{const last=macro.filter(r=>typeof r[key]==="number"&&Number.isFinite(r[key])).at(-1);
+          return last?[{name,month:last.month,value:last[key]!.toFixed(2)+unit}]:[];})}/>
+    </Card>
+    <Card title="Research model positioning" subtitle={allocation?.month}>
+      <p className="text-sm">{regime?.regime_label} {allocation&&"· Momentum "+formatPercent(allocation.momentum_weight,0)+" · Value "+formatPercent(allocation.value_weight,0)+" · Quality "+formatPercent(allocation.quality_weight,0)+" · Low volatility "+formatPercent(allocation.low_volatility_weight,0)}</p>
+    </Card>
+    {summary&&<p className="text-sm text-slate-600">The {summary.month} news feature aggregates {summary.article_count} items. Individual article texts are outside this snapshot.</p>}
+  </div>;
 }

@@ -1,3 +1,5 @@
+import { useAuth } from "@/lib/auth";
+import { getDecisionSnapshot, explainInvestorModel } from "@/lib/product";
 import { useState, type ReactNode } from "react";
 import { Card } from "@/components/UI";
 import { RegimePage } from "./RegimePage";
@@ -11,7 +13,7 @@ import { SignalsPage } from "./SignalsPage";
 import { SimulationPage } from "./SimulationPage";
 import { FlaskConical, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { Badge } from "@/components/UI";
-import { getNifty500DataAudit } from "@/lib/data";
+import { getLatestRegime, getMonthlyPriceCoverage, getNifty500DataAudit } from "@/lib/data";
 
 type ResearchSection =
   | "overview"
@@ -47,6 +49,10 @@ const SECTION_GROUPS: { label: string; icon: ReactNode; ids: ResearchSection[] }
 ];
 
 export function AdvancedResearchPage() {
+  const {isAdmin}=useAuth();
+  const {allocation,decision,risk}=getDecisionSnapshot();
+  const regime=getLatestRegime();
+  const visible=(id:ResearchSection)=>isAdmin || (id!=="integrity" && id!=="model-report");
   const [section, setSection] = useState<ResearchSection>("overview");
 
   return (
@@ -63,7 +69,7 @@ export function AdvancedResearchPage() {
           <div key={group.label} className="rounded-xl border border-slate-200 bg-white p-4">
             <h3 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">{group.icon}{group.label}</h3>
             <div className="flex flex-wrap gap-2">
-              {group.ids.map((id) => {
+              {group.ids.filter(visible).map((id) => {
                 const item = SECTIONS.find((candidate) => candidate.id === id)!;
                 return <button key={id} onClick={() => setSection(id)} aria-pressed={section === id} title={item.description}
                   className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${section === id ? "bg-blue-700 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>{item.label}</button>;
@@ -76,14 +82,15 @@ export function AdvancedResearchPage() {
         className={`rounded-lg px-3 py-2 text-xs font-semibold ${section === "overview" ? "bg-slate-800 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>Research overview</button>
 
       {section === "backtest" && <div role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Backtest outputs are historical research results. They are not evidence of a currently published or validated model run.</div>}
-      {section === "simulation" && <div role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Simulation replays the available historical snapshots; review Model Integrity and the stated data limitations before interpreting results.</div>}
+      {section === "simulation" && <div role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Simulation replays the available historical snapshots; review the stated data limitations before interpreting results.</div>}
 
       {/* ── SECTION CONTENT ──────────────────────────────────────────────── */}
       {section === "overview" && (
         <div className="space-y-4">
+          <Card title="Model explanation"><p className="text-sm">{explainInvestorModel(regime?.regime_label,allocation,decision?.decision,risk.status)}</p></Card>
           <Card title="Research Sections" subtitle="Choose a section to explore the technical details">
             <div className="grid gap-3 sm:grid-cols-2">
-              {SECTIONS.filter((s) => s.id !== "overview").map((s) => (
+              {SECTIONS.filter((s) => s.id !== "overview" && visible(s.id)).map((s) => (
                 <button
                   key={s.id}
                   onClick={() => setSection(s.id)}
@@ -102,7 +109,7 @@ export function AdvancedResearchPage() {
                 This page contains the full technical detail of the model. The main user pages (Home, My Plan, My Portfolio) show only what you need to make decisions. This page is for when you want to understand <span className="font-semibold">why</span> the model makes its recommendations.
               </p>
               <p>
-                Each section preserves the full research implementation — GMM regime detection, factor scoring, portfolio construction, backtesting, and model integrity. Nothing is hidden; it is simply organized behind progressive disclosure.
+                Each section preserves the full research implementation — GMM regime detection, factor scoring, portfolio construction, backtesting, and model integrity. Open a section to see its available results.
               </p>
             </div>
           </Card>
@@ -114,16 +121,16 @@ export function AdvancedResearchPage() {
       {section === "allocation" && <AllocationPage />}
       {section === "news" && <NewsPage />}
       {section === "backtest" && <BacktestPage />}
-      {section === "integrity" && <ModelIntegrityPage />}
-      {section === "model-report" && <ModelReportPage />}
-      {section === "universe-audit" && <UniverseAudit />}
+      {isAdmin && section === "integrity" && <ModelIntegrityPage />}
+      {isAdmin && section === "model-report" && <ModelReportPage />}
+      {section === "universe-audit" && <UniverseAudit isAdmin={isAdmin} />}
       {section === "signals" && <SignalsPage />}
       {section === "simulation" && <SimulationPage />}
     </div>
   );
 }
 
-function UniverseAudit() {
+function UniverseAudit({isAdmin}: {isAdmin:boolean}) {
   const audit = getNifty500DataAudit();
   if (!audit) {
     return (
@@ -134,12 +141,9 @@ function UniverseAudit() {
   }
 
   const summary = audit.summary;
-  const coveragePct = summary.officialConstituentRows > 0
-    ? Math.round((summary.monthlyPriceCoverage / summary.officialConstituentRows) * 100)
-    : 0;
-  const usablePct = summary.officialConstituentRows > 0
-    ? Math.round((summary.usableOrStrongPriceCoverage / summary.officialConstituentRows) * 100)
-    : 0;
+  const monthlyPrices = getMonthlyPriceCoverage();
+  const covered = audit.rows.filter((row) => monthlyPrices.has(row.symbol)).length;
+  const constituents = audit.rows.length;
   const topSectors = Object.entries(audit.sectorCounts)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8);
@@ -152,21 +156,21 @@ function UniverseAudit() {
         action={<Badge color="amber">Discovery only</Badge>}
       >
         <div className="grid gap-3 md:grid-cols-4">
-          <AuditMetric label="Constituents" value={`${summary.officialConstituentRows}`} detail="Current EQ rows" />
-          <AuditMetric label="Monthly prices" value={`${summary.monthlyPriceCoverage}/${summary.officialConstituentRows}`} detail={`${coveragePct}% coverage`} />
-          <AuditMetric label="Usable prices" value={`${summary.usableOrStrongPriceCoverage}`} detail={`${usablePct}% usable/strong`} />
-          <AuditMetric label="Fundamentals" value={`${summary.fundamentalsRowsAvailable}`} detail="Current rows available" />
+          <AuditMetric label="Constituents" value={`${constituents}`} detail="Current EQ rows" />
+          <AuditMetric label="Monthly charts" value={`${covered}/${constituents}`} detail="Price observations in the selected snapshot" />
+          <AuditMetric label="Archived price audit" value={`${summary.monthlyPriceCoverage}`} detail="Coverage recorded by the source audit" />
+          <AuditMetric label="Fundamentals" value={`${summary.fundamentalsRowsAvailable}`} detail="Rows recorded by the source audit" />
         </div>
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
-          <p className="text-sm font-bold text-amber-950">Do not promote to live recommendation universe yet.</p>
-          <p className="mt-1 text-sm leading-6 text-amber-900">{summary.readiness.reason}</p>
+          <p className="text-sm font-bold text-amber-950">Nifty 500 discovery coverage</p>
+          <p className="mt-1 text-sm leading-6 text-amber-900">The constituent list supports discovery. Historical Nifty 500 membership and point-in-time fundamentals are required for model validation.</p>
         </div>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
         <Card title="Readiness" subtitle="What can be used now">
           <div className="space-y-3">
-            <ReadinessRow label="Current discovery/watchlist" value={summary.readiness.currentDiscovery} />
+            <ReadinessRow label="Current discovery/watchlist" value={covered === constituents ? "ready" : "partial"} />
             <ReadinessRow label="Model backtest" value={summary.readiness.modelBacktest} />
             <ReadinessRow label="Point-in-time membership" value={summary.historicalPointInTimeUniverse.currentStatus} />
           </div>
@@ -184,7 +188,7 @@ function UniverseAudit() {
         </Card>
       </div>
 
-      <Card title="Next Steps" subtitle="Required before Nifty 500 can become the recommendation universe">
+      {isAdmin && <Card title="Next Steps" subtitle="Required before Nifty 500 can become the recommendation universe">
         <div className="grid gap-3 md:grid-cols-2">
           {summary.nextSteps.map((step, index) => (
             <div key={step} className="rounded-lg border border-slate-200 bg-white p-3">
@@ -193,7 +197,7 @@ function UniverseAudit() {
             </div>
           ))}
         </div>
-      </Card>
+      </Card>}
     </div>
   );
 }

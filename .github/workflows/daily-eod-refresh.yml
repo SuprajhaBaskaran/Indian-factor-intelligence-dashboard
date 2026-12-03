@@ -17,15 +17,15 @@ concurrency:
 
 jobs:
   refresh:
-    if: github.ref == 'refs/heads/main'
-    permissions:
-      contents: write
+    if: github.ref == 'refs/heads/main' && vars.DASHBOARD_EOD_ISOLATED_REVIEW == 'authorized'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       NEWS_REPLAY: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -50,23 +50,13 @@ jobs:
           python scripts/test_dashboard_contracts.py
       - name: Validate and stage immutable snapshot
         run: |
-          python scripts/snapshot_publication.py --require-refresh --staging "$PIPELINE_OUTPUT_DIR/public/data"             --baseline public/data --public-root public/data --database "$PIPELINE_INPUT_DB" --code-revision "$GITHUB_SHA"
+          python scripts/snapshot_publication.py --require-refresh --staging "$PIPELINE_OUTPUT_DIR/public/data"             --baseline public/data --public-root "$PIPELINE_OUTPUT_DIR/review-data" --database "$PIPELINE_INPUT_DB" --code-revision "$GITHUB_SHA"
       - name: Check dashboard build
         run: |
           npm ci
           npm run typecheck
           npm run lint
           npm run build
-      - name: Publish snapshot and database in one Git commit
-        run: |
-          git fetch origin main
-          test "$(git rev-parse origin/main)" = "$GITHUB_SHA" || { echo "Source changed; regenerate from new revision"; exit 1; }
-          cp "$PIPELINE_INPUT_DB" data_input/processed_financial_data.sqlite
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/snapshots public/data/snapshot-pointer.json data_input/processed_financial_data.sqlite
-          git commit -m "Publish validated EOD snapshot"
-          git push origin HEAD:refs/heads/main
       - name: Report staged attempt status
         if: always()
         run: |

@@ -254,6 +254,24 @@ export function formatCurrency(value: number | null): string {
   }).format(value);
 }
 
+export function explainInvestorModel(regime:string|undefined, allocation:ReturnType<typeof getLatestAllocation>,
+    decision:string|undefined, risk:string, eligible?:boolean) {
+  const weights = allocation ? [
+    ["Momentum",allocation.momentum_weight],["Value",allocation.value_weight],
+    ["Quality",allocation.quality_weight],["Low volatility",allocation.low_volatility_weight],
+  ] as const : [];
+  const factors=weights.filter(([,weight])=>Number.isFinite(weight))
+    .map(([name,weight])=>name+" "+Math.round(weight*100)+"%").join(", ");
+  return [
+    regime ? `Observed research regime: ${regime}.` : "The market regime is unavailable.",
+    factors ? `Published factor allocation: ${factors}.` : "Factor weights are unavailable.",
+    decision ? `Published strategic stance: ${decision}.` : "The strategic decision is unavailable.",
+    `Market risk overlay: ${risk}.`,
+    eligible===undefined ? "" : eligible ? "Review the eligible proposal and its cash constraints in My Plan."
+      : "Personal proposals are withheld until verified prices and eligible targets are available.",
+  ].filter(Boolean).join(" ");
+}
+
 export function tradePlanToCsv(rows: TradePlanRow[]): string {
   const headers = [
     "symbol",
@@ -323,13 +341,12 @@ export function getDecisionSnapshot(): {
   const decision = getLatestDecision();
   const allocation = getLatestAllocation();
   const regime = getLatestRegime();
-  const eod = getEodRefreshStatus();
   return {
     decision,
     allocation,
     risk: assessDailyRisk(),
     latestMonth: regime?.month || decision?.month || allocation?.month || "—",
-    latestEod: eod.resolved_date || eod.requested_date || "—",
+    latestEod: getSnapshotStatus()?.manifest.readiness.current_market_quotes?.observation_date ?? "—",
   };
 }
 

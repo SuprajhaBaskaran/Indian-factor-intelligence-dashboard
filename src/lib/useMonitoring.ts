@@ -3,71 +3,80 @@ import { supabase } from "./supabase";
 import { useUserData } from "./userData";
 import { snapshotPortfolioContext } from "./product";
 import { loadInbox, saveInbox, type Inbox } from "./notificationPersistence";
-import { monitorPortfolio, transitionAlerts, updateAlert } from "./notifications";
-import { compareReplacements } from "./replacement";
-import { replacementUniverse } from "./replacementUniverse";
+import { updateAlert } from "./notifications";
 import type { PortfolioRpc } from "./portfolioPersistence";
-import { evaluatePortfolio } from "./portfolioEngine";
-import { getAllocationDecisions, getRegimePredictions } from "./data";
+
+import { evaluateMonitoring, monitoringSnapshotIsStale } from "./monitoringService";
+import { getSnapshotStatus } from "./data";
 
 const ownedRpc=(owner:string):PortfolioRpc=>(name,payload)=>supabase!.rpc(name,{...payload,p_owner:owner});
+export type MonitoringSettings = {enabled:boolean;lastEvaluatedAt?:string;generation?:string};
+type WorkerReceipt={generation:string;mode:string;evaluatedAt:string};
 export function useMonitoring(owner:string|undefined, ready:boolean) {
   const userData=useUserData();
   const [loaded,setLoaded]=useState<{owner:string; inbox:Inbox}|null>(null);
   const [failure,setFailure]=useState<{owner:string;message:string}|null>(null);
   const [attempt,setAttempt]=useState(0);
+  const [settings,setSettings]=useState<{owner:string;value:MonitoringSettings}|null>(null);
+  const [history,setHistory]=useState<{owner:string;rows:WorkerReceipt[]}|null>(null);
+  const [updating,setUpdating]=useState(false);
   const refresh=()=>setAttempt(n=>n+1);
   useEffect(()=>{
     if (!owner || !ready || !supabase) return;
     const rpc=ownedRpc(owner);
     let live=true;
-    Promise.all([loadInbox(rpc),userData.getPortfolioState(),userData.getPreferences(),userData.getWatchlist(false)])
-      .then(async ([before,state,prefs,watchlist])=>{
+    void supabase.rpc("monitor_settings_v9",{}).then(({data,error})=>{
+      if(live) setSettings(!error&&typeof data?.enabled==="boolean"?{owner,value:data}:null);
+    });
+    void supabase.rpc("monitor_history_v1",{}).then(({data,error})=>{
+      if(live) setHistory(!error&&Array.isArray(data)?{owner,rows:data}:null);
+    });
+    loadInbox(rpc).then(async before=>{
         if (!live) return;
         setLoaded({owner,inbox:before});
+        setFailure(null);
         const context=snapshotPortfolioContext();
         if (!context.snapshotId || !context.cutoff) {
-          setFailure({owner,message:"No immutable snapshot is available for monitoring."});
+          setFailure({owner,message:"Saved notifications are available. New checks need a verified market snapshot."});
           return;
         }
+        const [state,prefs,watchlist]=await Promise.all([userData.getPortfolioState(),userData.getPreferences(),userData.getWatchlist(false)]);
+        if (!live) return;
         const request={...state,preference:prefs.riskPreference??"moderate" as const};
-        const assessed=evaluatePortfolio(request,context);
-        const comparisons=assessed.rows.filter(row=>row.quantity>0 && (row.review==="REVIEW_DETERIORATION" ||
-          row.review==="REVIEW_CONCENTRATION"&&assessed.weightBasis==="verified_current"))
-          .map(row=>compareReplacements(row.symbol,replacementUniverse(),request,context));
-        const watched=watchlist.map(row=>row.symbol);
-        const validTime=(time?:string)=>!!time && Date.parse(time)<=Date.parse(context.cutoff!);
-        const regimes=getRegimePredictions().filter(r=>!r.is_warmup && validTime(r.information_cutoff) &&
-          (r.decision_status==="finalized" || r.decision_status==="preview"&&context.strategic.status==="preview"))
-          .sort((a,b)=>a.month.localeCompare(b.month));
-        const current=regimes.at(-1), prior=regimes.filter(r=>r.decision_status==="finalized"&&r.month!==current?.month).at(-1);
-        const factor=getAllocationDecisions().find(r=>r.decision_status==="finalized" && r.information_cutoff===context.cutoff);
-        const serialize=(weights:Record<string,number>)=>Object.entries(weights).filter(([,v])=>Number.isFinite(v))
-          .sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>k+" "+Math.round(v*100)+"%").join(", ");
-        const changes={regime:current?.information_cutoff&&prior?{current:current.regime_label,previous:prior.regime_label,at:current.information_cutoff}:undefined,
-          factors:factor?.information_cutoff?{current:serialize(factor.recommended_allocation),previous:serialize(factor.previous_allocation),at:factor.information_cutoff}:undefined};
-        const evaluated=transitionAlerts(before.rows,monitorPortfolio(request,context,watched,comparisons,changes),context,state.version,{
-          symbols:[...state.holdings.map(row=>row.symbol),...watched],
-          holdings:state.holdings.map(row=>row.symbol),
-          sectors:assessed.weightBasis==="verified_current"?Object.keys(assessed.sectors):before.rows.filter(row=>row.category==="SECTOR_CONCENTRATION").map(row=>row.subject),
-        });
+        const quotesReady=getSnapshotStatus()?.manifest.readiness.current_market_quotes?.status==="ready";
+        const evaluated=evaluateMonitoring(before.rows,request,context,watchlist.map(row=>row.symbol),
+          monitoringSnapshotIsStale(context,quotesReady));
         const inbox=await saveInbox(rpc,before,evaluated,state.version,state.portfolioId);
         if (live) {setLoaded({owner,inbox});setFailure(null);}
-      }).catch(()=>{if(live)setFailure({owner,message:"Private notifications could not be evaluated or saved. Refresh to retry."});});
+      }).catch(()=>{if(live)setFailure({owner,message:"Notifications could not be loaded or refreshed. Try again."});});
     return ()=>{live=false;};
   },[owner,ready,attempt,userData]);
   const inbox=owner&&owner===loaded?.owner?loaded.inbox:null;
+  const changeSettings=async (enabled:boolean)=>{
+    if(!owner || !supabase || updating) return;
+    setUpdating(true);
+    try {
+      const {portfolioId}=await userData.getPortfolioState();
+      const {data,error}=await supabase.rpc("monitor_settings_v9",{p_portfolio:portfolioId,p_enabled:enabled});
+      if(error || typeof data?.enabled!=="boolean") throw Error("Settings unavailable");
+      setSettings({owner,value:data});
+      setFailure(null);
+    } catch {setFailure({owner,message:"Automatic monitoring preference could not be saved."});}
+    finally {setUpdating(false);}
+  };
   const change=async (id:string,action:"read"|"acknowledge"|"deliver")=>{
     if (!inbox || !owner) return;
     try {
       const at=new Date().toISOString();
-      const rows=updateAlert(updateAlert(inbox.rows,id,"deliver",at),id,action,at);
-      setLoaded({owner,inbox:await saveInbox(ownedRpc(owner),inbox,rows,null)});
+      const rpc=ownedRpc(owner);
+      const apply=async (before:Inbox)=>saveInbox(rpc,before,updateAlert(updateAlert(before.rows,id,"deliver",at),id,action,at),null);
+      const saved=await apply(inbox).catch(async ()=>apply(await loadInbox(rpc)));
+      setLoaded({owner,inbox:saved});
       setFailure(null);
     } catch {
       setFailure({owner,message:"Notification change could not be saved. Refresh to retry."});
     }
   };
   return {rows:inbox?.rows??[],error:failure&&owner===failure.owner?failure.message:"",
-    refresh,change};
+    refresh,change,history:history?.owner===owner?history?.rows:null,settings:settings?.owner===owner?settings?.value:null,changeSettings,updating};
 }

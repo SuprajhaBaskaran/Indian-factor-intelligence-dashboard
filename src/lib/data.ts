@@ -131,6 +131,7 @@ async function selectSnapshot(): Promise<SelectedSnapshot | null> {
   // The pre-manifest Vercel SPA rewrite can serve HTML for an absent pointer.
   if (response.status === 404 || (response.ok && response.headers.get("content-type")?.includes("text/html"))) {
     if (dashboardSnapshot) throw new Error("Previously verified snapshot pointer is unavailable");
+    if (import.meta.env.VITE_RELEASE_SNAPSHOT_REQUIRED === "1") throw new Error("Required snapshot pointer is unavailable");
     return null;
   }
   if (!response.ok) throw new Error("Snapshot pointer unavailable");
@@ -469,6 +470,17 @@ export function getLatestRebalanceTrades(): RebalanceTrade[] {
 export function getSignalEvents(symbol?: string): StockSignalEvent[] {
   if (symbol) return signalEvents.filter((s) => s.symbol === symbol);
   return signalEvents;
+}
+
+// Coverage describes the selected generation, regardless of the archived discovery audit.
+export function getMonthlyPriceCoverage() {
+  const counts = new Map<string, number>();
+  for (const row of stockPrices) {
+    if (typeof row.close !== "number" || !Number.isFinite(row.close) || row.close <= 0) continue;
+    const symbol = row.symbol.replace(/-/g, "").toUpperCase();
+    counts.set(symbol, (counts.get(symbol) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function getStockPrices(symbol: string): StockPricePoint[] {

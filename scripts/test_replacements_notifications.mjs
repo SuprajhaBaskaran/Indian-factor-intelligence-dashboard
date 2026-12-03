@@ -86,6 +86,22 @@ try {
     const risk=monitorPortfolio({...request,preference:"conservative"},context,[]).find(r=>r.category==="HOLDING_CONCENTRATION");
     assert.equal(risk.threshold,.035);
   });
+  await check("dated concentration produces one descriptive alert per condition",()=>{
+    const {context,request}=fixture();
+    context.quoteClock=undefined;
+    context.strategic.verified=false;
+    request.cash=1000;
+    const active=monitorPortfolio(request,context,[]);
+    assert.equal(active.filter(row=>row.category==="DATA_UNAVAILABLE").length,1);
+    assert.ok(active.some(row=>row.category==="DATED_HOLDING_CONCENTRATION"&&row.active));
+    assert.ok(active.some(row=>row.category==="DATED_SECTOR_CONCENTRATION"&&row.active));
+    assert.ok(!active.some(row=>row.category==="HOLDING_CONCENTRATION"||row.category==="ALLOCATION_DEVIATION"));
+    const first=transitionAlerts([],active,context,request.version);
+    assert.deepEqual(transitionAlerts(first,active,context,request.version),first);
+    request.cash=900000;
+    const resolved=transitionAlerts(first,monitorPortfolio(request,context,[]),context,request.version);
+    assert.equal(resolved.find(row=>row.category==="DATED_HOLDING_CONCENTRATION").status,"resolved");
+  });
   await check("database contract rejects failures and fixture writes",async()=>{
     const {context,request}=fixture();
     const rows=transitionAlerts([],monitorPortfolio(request,context,[]),context,request.version);
@@ -99,7 +115,7 @@ try {
     assert.deepEqual(existing,cloned);
     await assert.rejects(loadInbox(async()=>({data:null,error:{code:"42501"}})));
   });
-  if (process.env.PHASE3_REAL_SNAPSHOT) await check("real snapshot remains observational and only emits supported data notices",async()=>{
+  if (process.env.PHASE3_REAL_SNAPSHOT) await check("real snapshot remains observational and only emits supported dated or data notices",async()=>{
     const root=process.env.PHASE3_REAL_SNAPSHOT;
     const oldFetch=globalThis.fetch;
     try {
@@ -116,7 +132,7 @@ try {
       const r=compareReplacements("360ONE",getStocks().slice(0,40).map(row=>({symbol:row.symbol})),request,ctx,true);
       assert.ok(r.candidates.length);assert.ok(r.candidates.every(row=>!row.switchPlan&&["withheld","observational","discovery_only"].includes(row.eligibility)));
       const notices=transitionAlerts([],monitorPortfolio(request,ctx,[]),ctx,null);
-      assert.ok(notices.length);assert.ok(notices.every(a=>a.category.startsWith("DATA_")));
+      assert.ok(notices.length);assert.ok(notices.every(a=>a.category.startsWith("DATA_")||a.category.startsWith("DATED_")));
       console.log(JSON.stringify({mode:"real",ranked:r.candidates.filter(c=>c.score!==null).length,notices:notices.map(r=>r.category)}));
     } finally {globalThis.fetch=oldFetch;}
   });

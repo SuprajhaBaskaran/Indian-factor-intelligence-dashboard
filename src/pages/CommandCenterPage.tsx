@@ -5,7 +5,7 @@ import { AlertTriangle, TrendingUp, TrendingDown, Minus, ShieldAlert, WalletCard
 import { Badge, ProgressBar, StatCard } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
 import { formatPercent, getOverviewData, getMarketIndex, getMacroData } from "@/lib/data";
-import { formatCurrency, getDecisionSnapshot, buildTradePlan } from "@/lib/product";
+import { formatCurrency, getDecisionSnapshot, buildTradePlan, explainInvestorModel } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 
 function getMarketStanceLabel(regime: string | undefined): { label: string; color: string; icon: React.ReactNode } {
@@ -48,7 +48,7 @@ export function CommandCenterPage({
   const experience = readUserExperience(user.id);
   const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
   const portfolioPricesComplete = preview.portfolioValue !== null;
-  const isRetainDecision = (decision?.decision || "RETAIN") === "RETAIN";
+  const result = preview.intelligence;
   const journey = getUserJourney(experience);
   const firstName = user.name?.trim().split(/\s+/)[0];
   const hour = new Date().getHours();
@@ -108,13 +108,8 @@ export function CommandCenterPage({
           {overview && <div className="rounded-lg bg-slate-50 p-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Why?</p>
             <p className="mt-2 text-sm leading-6 text-slate-600">
-              {isRetainDecision
-                ? "The model is retaining the current allocation. Market conditions have not changed enough to warrant a rebalance."
-                : `The model has approved a rebalance. The top factor is ${Object.entries({ Momentum: allocation?.momentum_weight || 0, Value: allocation?.value_weight || 0, Quality: allocation?.quality_weight || 0, "Low Volatility": allocation?.low_volatility_weight || 0 }).sort((a, b) => b[1] - a[1])[0]?.[0] || "Quality"} at ${formatPercent(Math.max(allocation?.momentum_weight || 0, allocation?.value_weight || 0, allocation?.quality_weight || 0, allocation?.low_volatility_weight || 0), 0)}.`}
+              {explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible)}
             </p>
-            {decision?.reason && (
-              <p className="mt-2 text-xs text-slate-500">Model detail: {decision.reason}</p>
-            )}
             <div className="mt-4 flex flex-wrap gap-3">
               <button
                 onClick={() => onNavigate("my-plan")}
@@ -133,30 +128,30 @@ export function CommandCenterPage({
         {portfolioLoading ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">Loading your saved portfolio…</p> : portfolioError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">Your saved portfolio is unavailable. Try again later; values are hidden until the data loads.</p> : holdings.length === 0 && cash === 0 ? <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600"><p className="font-medium text-slate-800">{journey === "new-investor" ? "Your portfolio is empty" : "Add your existing holdings"}</p><p className="mt-1">{journey === "new-investor" ? "Enter an amount in My Plan to see a simple model-based starting plan." : journey === "existing-investor-fresh-money" ? "Add your current holdings and fresh investment amount in My Plan to compare both with model targets." : "Add or import your current holdings in My Plan to compare them with model targets."}</p><button onClick={() => onNavigate("my-plan")} className="mt-3 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">{journey === "new-investor" ? "Start My Plan" : "Review holdings in My Plan"}</button></div> : <>
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
-            label="Portfolio Value"
-            value={portfolioPricesComplete ? formatCurrency(preview.portfolioValue) : "Unavailable"}
-            subvalue={`${preview.intelligence.valuation.replaceAll("_"," ")} · ${preview.intelligence.coverage.valued}/${preview.intelligence.coverage.total} holdings · ${preview.intelligence.reviewCount} flagged for review`}
+            label={portfolioPricesComplete ? "Portfolio valuation" : "Known market subtotal"}
+            value={portfolioPricesComplete ? formatCurrency(preview.portfolioValue) : result.coverage.valued ? formatCurrency(result.knownSubtotal) : "Unavailable"}
+            subvalue={`${preview.intelligence.valuation.replaceAll("_"," ")} · ${preview.intelligence.coverage.valued}/${preview.intelligence.coverage.total} holdings · ${result.assessedHoldings ? result.assessedHoldings + " health assessments" : "holding health unavailable"}`}
             icon={<WalletCards className="h-5 w-5" />}
             color="slate"
           />
           <StatCard
-            label="Invested"
-            value={portfolioPricesComplete ? formatCurrency(preview.intelligence.investedSubtotal) : "Unavailable"}
-            subvalue={`${preview.stockCountAfter} stocks`}
+            label="Invested amount"
+            value={result.costedHoldings ? formatCurrency(result.acquisitionSubtotal) : "Unavailable"}
+            subvalue={`Acquisition cost · ${result.costedHoldings}/${result.coverage.total} holdings`}
             icon={<TrendingUp className="h-5 w-5" />}
             color="blue"
           />
           <StatCard
             label="Available Cash"
             value={formatCurrency(cash || 0)}
-            subvalue="Free to invest"
+            subvalue="Recorded cash"
             icon={<WalletCards className="h-5 w-5" />}
             color="green"
           />
           <StatCard
-            label="Risk Status"
-            value={risk.status}
-            subvalue={risk.executionMode}
+            label="Personal proposal"
+            value={result.proposalEligible ? "Eligible for review" : "Withheld"}
+            subvalue={`Market overlay: ${risk.status}`}
             icon={<ShieldAlert className="h-5 w-5" />}
             color={risk.status === "Normal" ? "green" : risk.status === "Caution" ? "amber" : "red"}
           />
@@ -164,11 +159,9 @@ export function CommandCenterPage({
         <div className="mt-4 rounded-lg bg-slate-50 p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">What this means for you</p>
           <p className="mt-2 text-sm leading-6 text-slate-600">
-            {risk.status === "Normal"
-              ? "Your portfolio can be adjusted to match the model's current recommendations. No restrictions on new buys."
-              : risk.status === "Caution"
-              ? "You can still adjust your portfolio, but new purchases should be spread over time rather than invested all at once."
-              : "The market overlay restricts new buys. Verified personal evidence determines whether any proposal is feasible."}
+            {result.proposalEligible
+              ? "Review the quantities and cash constraints in My Plan."
+              : "Verified portfolio prices and eligible model targets are required before a personal trade proposal can be made."}
           </p>
         </div>
         </>}

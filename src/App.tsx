@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { Layout, type PageId } from "@/components/Layout";
 import { LoginPage } from "@/pages/LoginPage";
@@ -17,6 +17,7 @@ import { readUserExperience, saveUserExperience } from "@/lib/userExperience";
 import { useUserData } from "@/lib/userData";
 import { useMonitoring } from "@/lib/useMonitoring";
 import { countUnread } from "@/lib/notifications";
+import { HistoricalAccount, HistoricalPanel, HistoricalNotices, historicalNoticeCount } from "@/pages/HistoricalResearchPilot";
 import { NotificationsPage } from "@/pages/NotificationsPage";
 
 const pathFor: Record<PageId, string> = {
@@ -63,8 +64,9 @@ function AppInner() {
   const { user, loading, isDevelopmentUser, isAdmin } = useAuth();
   const userData = useUserData();
   const userId = user?.id;
-  const monitoring=useMonitoring(userId,ready && accountOwner===userId && needsOnboarding===false && !accountLoadError);
-  const welcomedAdmin = useRef<string | null>(null);
+  const historical = import.meta.env.VITE_HISTORICAL_PRESENTATION === "1";
+  const [acknowledged,setAcknowledged]=useState<string[]>([]);
+  const monitoring=useMonitoring(userId,!historical && ready && accountOwner===userId && needsOnboarding===false && !accountLoadError);
 
   useEffect(() => {
     logBackendStatus();
@@ -123,23 +125,11 @@ function AppInner() {
   }, [isAdmin, userData, userId, accountAttempt]);
 
   useEffect(() => {
-    if (!user) {
-      welcomedAdmin.current = null;
-      return;
-    }
-    if (isAdmin && welcomedAdmin.current !== user.id) {
-      welcomedAdmin.current = user.id;
+    if (!loading && userId && route === "admin-status" && !isAdmin) {
       window.history.replaceState(null, "", "/");
       setRoute("command-center");
     }
-  }, [isAdmin, user]);
-
-  useEffect(() => {
-    if (route === "admin-status" && !isAdmin) {
-      window.history.replaceState(null, "", "/");
-      setRoute("command-center");
-    }
-  }, [isAdmin, route]);
+  }, [isAdmin, loading, route, userId]);
 
   const navigate = (page: PageId, symbol?:string) => {
     window.history.pushState(null, "", pathFor[page]+(page==="stock-inspector"&&symbol?"?symbol="+encodeURIComponent(symbol):""));
@@ -149,33 +139,36 @@ function AppInner() {
 
   if (loading) return <div className="grid min-h-screen place-items-center bg-slate-50 text-sm text-slate-600">Restoring your secure session…</div>;
   if (!user) return <LoginPage configurationError={isDevelopmentUser ? "Supabase is not configured. Authentication and saved data are unavailable." : undefined} onLoginSuccess={() => { window.history.replaceState(null, "", "/"); setRoute("command-center"); }} />;
-  if (error) return <div className="grid min-h-screen place-items-center bg-slate-50 p-6"><section className="max-w-md rounded-2xl border border-red-200 bg-white p-7"><h1 className="text-lg font-semibold">Published data is unavailable</h1><p className="mt-2 text-sm text-slate-600">Model values are withheld until the required data snapshots load.</p><p className="mt-3 text-xs text-slate-500">{error}</p><button className="mt-5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white" onClick={() => setAttempt((value) => value + 1)}>Retry</button></section></div>;
+  if (error) return <div className="grid min-h-screen place-items-center bg-slate-50 p-6"><section className="max-w-md rounded-2xl border border-red-200 bg-white p-7"><h1 className="text-lg font-semibold">Published data is unavailable</h1><p className="mt-2 text-sm text-slate-600">Model values are withheld until the required data snapshots load.</p><p className="mt-3 text-xs text-slate-500">The selected market snapshot could not be verified.</p><button className="mt-5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white" onClick={() => setAttempt((value) => value + 1)}>Retry</button></section></div>;
   if (accountLoadError) return <section role="alert" className="m-8 rounded border p-4">Saved portfolio could not be verified. <button className="underline" onClick={() => setAccountAttempt((value) => value + 1)}>Retry account load</button></section>;
   if (!ready || accountOwner !== userId || needsOnboarding === null) return <div className="min-h-screen bg-slate-50 p-6"><div className="mx-auto max-w-5xl space-y-4 pt-20">{[1, 2, 3].map((item) => <div key={item} className="h-24 animate-pulse rounded-2xl bg-white shadow-sm" />)}</div></div>;
   if (needsOnboarding && !isAdmin) return <OnboardingPage user={user} onComplete={() => setNeedsOnboarding(false)} />;
 
   const content = route === "command-center"
-    ? <CommandCenterPage user={user} onNavigate={(page) => navigate(page === "my-plan" ? "trade-plan" : "performance-trust")} />
+    ? historical ? <HistoricalAccount home onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <CommandCenterPage user={user} onNavigate={(page) => navigate(page === "my-plan" ? "trade-plan" : "performance-trust")} />
     : route === "market-view" ? <MarketViewPage />
-    : route === "trade-plan" ? <TradePlanPage />
-    : route === "my-portfolio" ? <FinalPortfolioPage onNavigate={navigate} />
+    : route === "trade-plan" ? historical ? <HistoricalPanel view="planning" /> : <TradePlanPage />
+    : route === "my-portfolio" ? historical ? <HistoricalAccount home={false} onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <FinalPortfolioPage onNavigate={navigate} />
     : route === "stock-inspector" ? <StockInspectorPage />
-    : route === "notifications" ? <NotificationsPage {...monitoring} openHolding={symbol=>navigate("stock-inspector",symbol)} />
+    : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} openHolding={symbol=>navigate("stock-inspector",symbol)} />
     : route === "performance-trust" ? <PerformanceTrustPage />
     : route === "advanced-research" ? <AdvancedResearchPage />
     : isAdmin ? <AdminStatusPage /> : null;
 
   const snapshot = getSnapshotStatus();
   const decision = getLatestDecision();
-  const unread=countUnread(monitoring.rows);
+  const unread=historical?historicalNoticeCount(acknowledged):countUnread(monitoring.rows);
   return <Layout currentPage={route} onNavigate={navigate} isAdmin={isAdmin} unread={unread}>
     <div className="mb-4 text-xs text-slate-500">
       {snapshot
-        ? `Source cutoff ${snapshot.manifest.information_cutoff} · Published ${snapshot.publishedAt} · ${decision?.decision_status === "preview" ? "Preliminary research preview" : decision?.decision_status === "finalized" ? "Finalized model decision" : "Research output"} · Verified stock execution unavailable`
+        ? `Source cutoff ${snapshot.manifest.information_cutoff} · ${decision?.decision_status === "preview" ? "Preliminary research preview" : decision?.decision_status === "finalized" ? "Finalized model decision" : "Research output"}`
         : "Published historical baseline · Verified current stock execution unavailable"}
     </div>
+    {historical&&<p role="note" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm font-medium">Historical Research Mode · 27 November 2026 observations · fictional account and planning only</p>}
     {(route==="command-center"||route==="my-portfolio")&&<button onClick={()=>navigate("notifications")} className="mb-4 rounded border bg-white px-3 py-2 text-sm">Portfolio notifications · {unread} unread{monitoring.error?" · monitoring unavailable":""}</button>}
+    {historical&&route==="stock-inspector"&&<div className="mb-6"><HistoricalPanel view="stocks" /></div>}
     {content}
+    {historical&&route==="advanced-research"&&<div className="mt-6"><HistoricalPanel view="research" /></div>}
   </Layout>;
 }
 

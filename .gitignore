@@ -62,3 +62,6 @@ __pycache__/
 *.njsproj
 *.sln
 *.sw?
+
+# Local deployment output and project links
+.vercel/

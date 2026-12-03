@@ -34,6 +34,15 @@ The project is built around the Nifty 200 universe and uses Indian market/factor
 - LangGraph orchestration report page
 - Historical simulation/replay page
 
+## Before and after
+
+| Before | After | Where to check |
+| --- | --- | --- |
+| Symbol-only history could be mistaken for qualified evidence. | Phase 7 added dated identity and calendar intake validation and froze an outcome-blind intake cohort. Verified real-stock coverage remains zero. | Phase 7 report and qualification ledger |
+| Weekday refresh omitted the Sunday special session and retained four copied holiday batches. | Phase 7B isolated 756 copied rows and added a duplicate-batch guard and reviewed-calendar support. | Phase 7B report and acquisition checklist |
+| Notification evaluation depended on browser activity. | Phase 9 added opt-in unattended processing, bounded retries and private receipts. Hosted scheduling awaits approval. | Notifications and the monitoring runbook |
+| Concurrent writes and version conflicts had only sequential database fixture coverage. | Phase 10 tested independent PostgreSQL connections, pinned the approved snapshot pointer and prepared a protected preview bundle locally. | Phase 10 report, staging setup and release checklist |
+
 ## Tech Stack
 
 - React

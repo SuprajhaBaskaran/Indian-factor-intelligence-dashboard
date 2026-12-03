@@ -1,3 +1,7 @@
+import {useEffect,useState} from "react";
+import {supabase} from "@/lib/supabase";
+import {getMonthlyPriceCoverage,getNifty500DataAudit,getObservedQuote,getStocks} from "@/lib/data";
+import {version} from "../../package.json";
 import { Badge, Card, Table } from "@/components/UI";
 import { getEodRefreshStatus, getLangGraphRunReport, getSnapshotStatus } from "@/lib/data";
 import { assessDailyRisk } from "@/lib/product";
@@ -10,14 +14,45 @@ type EodRefreshStatusWithAttempts = EodRefreshStatus & {
   last_attempted_message?: string | null;
 };
 
+type OperationalStatus = {portfolioRpc:boolean;inboxRpc:boolean;
+  workerRun?:{status:string;generation:string;startedAt:string;completedAt:string|null}|null;lastEvaluation?:string|null};
+
 export function AdminStatusPage() {
+  const [status,setStatus]=useState<OperationalStatus|null>(null);
+  const [error,setError]=useState("");
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    if(!supabase) return;
+    let active=true;
+    void supabase.rpc("admin_service_status_v1").then(({data,error})=>{
+      if(!active) return;
+      if(error || typeof data?.portfolioRpc!=="boolean" || typeof data?.inboxRpc!=="boolean"){
+        setStatus(null);setError("The administrator service check could not be completed.");return;
+      }
+      setStatus(data);setError("");
+    });
+    return ()=>{active=false;};
+  },[attempt]);
   const snapshot = getSnapshotStatus();
   const eod = getEodRefreshStatus();
   const eodMeta = eod as EodRefreshStatusWithAttempts;
   const report = getLangGraphRunReport();
   const risk = assessDailyRisk();
+  const graphMissing = Boolean(snapshot && !snapshot.manifest.artifacts.langgraph_run_report);
 
+  const audit=getNifty500DataAudit();
+  const monthly=getMonthlyPriceCoverage();
+  const stocks=getStocks();
+  const chartCount=audit?.rows.filter(row=>monthly.has(row.symbol)).length;
+  const quoteCount=stocks.filter(row=>getObservedQuote(row.symbol).raw_price!==null).length;
+  const quoteState=snapshot?.manifest.readiness.current_market_quotes;
   const rows = [
+    {item:"Application version",value:version},
+    {item:"Snapshot integrity",value:snapshot?"Selected frontend artifacts verified":"Legacy data view"},
+    {item:"Latest dated market observation",value:quoteState?.observation_date??"No dated quote published"},
+    {item:"Nifty 200 stock coverage",value:stocks.length+" stock records · "+quoteCount+" with dated prices"},
+    {item:"Nifty 500 selected chart coverage",value:audit?chartCount+"/"+audit.rows.length:"No discovery inventory"},
+
     { item: "Snapshot generation", value: snapshot?.manifest.generation_id ?? "Historical baseline" },
     { item: "Generated at", value: snapshot?.manifest.generated_at ?? "—" },
     { item: "Published at", value: snapshot?.publishedAt ?? "—" },
@@ -46,8 +81,8 @@ export function AdminStatusPage() {
 
       <div className="flex flex-wrap gap-2">
         <Badge color={eod.status === "ok" ? "green" : "amber"}>EOD {eod.status}</Badge>
-        <Badge color={report.human_approval_required ? "amber" : "green"}>
-          Human approval {report.human_approval_required ? "required" : "not required"}
+        <Badge color={graphMissing || report.human_approval_required ? "amber" : "green"}>
+          Human approval {graphMissing ? "status unavailable" : report.human_approval_required ? "required" : "not required"}
         </Badge>
         <Badge color={risk.status === "Normal" ? "green" : "amber"}>Risk {risk.status}</Badge>
       </div>
@@ -96,17 +131,22 @@ export function AdminStatusPage() {
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-slate-500">No model warnings in the current snapshot.</p>
+          <p className="text-sm text-slate-500">{graphMissing ? "No graph run report was published with this snapshot." : "No model warnings in the current snapshot."}</p>
         )}
       </Card>
 
-      <Card title="Deployment Note">
-        <p className="text-sm leading-6 text-slate-600">
-          Local development tests refresh manually with{" "}
-          <code className="rounded bg-slate-100 px-1">scripts\run_daily_eod_pipeline.ps1</code>. After deployment, cron
-          should trigger the same EOD/model pipeline through GitHub Actions or a worker. Vercel should serve the generated
-          JSON; heavy Python model jobs should not run inside a short serverless request.
-        </p>
+      <Card title="Backend service check" subtitle="Read-only · administrator authorization is checked by the database">
+        {error&&<p role="alert" className="mb-3 text-sm text-amber-800">{error}</p>}
+        <Table columns={[{key:"item",label:"Service"},{key:"value",label:"Observed state"}]} data={[
+          {item:"Database",value:status?"Responded to the administrator check":supabase?"Connection unconfirmed":"Client not configured"},
+          {item:"Portfolio read RPC",value:status?(status.portfolioRpc?"Installed":"Missing"):"Unconfirmed"},
+          {item:"Notification inbox RPC",value:status?(status.inboxRpc?"Installed":"Missing"):"Unconfirmed"},
+          {item:"Monitoring worker",value:status?.workerRun?.status??(status?"No recorded run":"Unconfirmed")},
+          {item:"Latest worker start",value:status?.workerRun?.startedAt??"No recorded time"},
+          {item:"Latest worker completion",value:status?.workerRun?.completedAt??"No recorded time"},
+          {item:"Last successful account evaluation",value:status?.lastEvaluation??"No recorded evaluation"},
+        ]}/>
+        {supabase&&<button type="button" className="mt-3 rounded border px-3 py-2 text-sm" onClick={()=>setAttempt(value=>value+1)}>Recheck backend</button>}
       </Card>
     </div>
   );

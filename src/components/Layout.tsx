@@ -5,7 +5,7 @@ import {
   LogOut, Search, Settings, ShieldCheck, TrendingUp,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { getEodRefreshStatus, getExperimentManifest, getSnapshotStatus } from "@/lib/data";
+import { getSnapshotStatus } from "@/lib/data";
 
 export type PageId =
   | "command-center"
@@ -40,15 +40,15 @@ const navigation: { id: PageId; label: string; icon: typeof LayoutDashboard; adm
 export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }: Props) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, signOut } = useAuth();
-  const eod = getEodRefreshStatus();
-  const freshness = getExperimentManifest()?.data_freshness;
   const snapshot = getSnapshotStatus();
-  const observedDate = snapshot ? freshness?.eod.latest_date : eod.resolved_date;
-  const dataCurrent = Boolean(snapshot && freshness?.status === "fresh" && freshness.calendar_verification === "verified");
-  const freshnessStatus = snapshot ? freshness?.status ?? "unavailable" : "unverified baseline";
+  const quoteReadiness=snapshot?.manifest.readiness.current_market_quotes;
+  const observedDate=quoteReadiness?.observation_date;
+  const clock=snapshot?.manifest.quote_calendar_contract;
+  const now=Date.now();
+  const dataCurrent=quoteReadiness?.status==="ready" && !!clock && Date.parse(clock.checkedAt)<=now && now<=Date.parse(clock.verifiedThrough);
   const freshnessText = observedDate
-    ? `Observed EOD ${observedDate} · freshness ${freshnessStatus.replaceAll("_", " ")}`
-    : "Observed EOD unavailable";
+    ? `Market observation ${observedDate} · ${dataCurrent ? "verified current" : "dated evidence"}`
+    : "Verified market observation unavailable";
   const items = navigation.filter((item) => !item.adminOnly || isAdmin);
   const go = (page: PageId) => {
     onNavigate(page);

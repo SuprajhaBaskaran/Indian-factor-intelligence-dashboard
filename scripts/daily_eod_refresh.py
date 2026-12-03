@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 import universe as universe_policy
+from historical_ingestion import qualified_session_closes
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
@@ -299,11 +300,31 @@ def upsert_dataframe(conn: sqlite3.Connection, table: str, df: pd.DataFrame, key
     return len(df)
 
 
-def download_latest_stock_eod(conn: sqlite3.Connection, target_date: dt.date, lookback_days: int, sleep: float) -> tuple[pd.DataFrame, dt.date | None, str]:
+def repeats_previous_stock_batch(conn: sqlite3.Connection, day: str, candidate: pd.DataFrame) -> bool:
+    """Detect a complete carried-forward batch, including non-null traded volumes."""
+    fields = ["open", "high", "low", "close", "volume"]
+    previous = pd.read_sql_query(
+        """SELECT symbol, open, high, low, close, volume FROM stock_prices_daily
+           WHERE date=(SELECT max(date) FROM stock_prices_daily WHERE date<?)""",
+        conn, params=(day,),
+    ).set_index("symbol").sort_index()
+    proposed = candidate.set_index("symbol")[fields].sort_index()
+    return (len(proposed) >= 2 and list(proposed.index) == list(previous.index)
+            and not proposed.isna().any().any() and not previous.isna().any().any()
+            and bool((proposed == previous).all().all()))
+
+
+def download_latest_stock_eod(conn: sqlite3.Connection, target_date: dt.date, lookback_days: int, sleep: float,
+                              session_closes=None) -> tuple[pd.DataFrame, dt.date | None, str]:
     universe = load_universe(conn)
     attempts = []
     for date_value in sorted(list(daterange(target_date - dt.timedelta(days=lookback_days), target_date)), reverse=True):
-        if date_value.weekday() >= 5:
+        day = date_value.isoformat()
+        if session_closes is not None:
+            close = session_closes.get(day)
+            if close is None or close > dt.datetime.now(dt.timezone.utc):
+                continue
+        elif date_value.weekday() >= 5:
             continue
         raw, source_url = download_bhavcopy(date_value)
         attempts.append({"date": date_value.isoformat(), "source": source_url, "raw_rows": 0 if raw is None else len(raw)})
@@ -312,6 +333,9 @@ def download_latest_stock_eod(conn: sqlite3.Connection, target_date: dt.date, lo
             continue
         filtered = filter_nifty200(raw, universe, date_value, source_url)
         if not filtered.empty:
+            if repeats_previous_stock_batch(conn, day, filtered):
+                attempts[-1]["rejected"] = "EXACT_PREVIOUS_OHLCV_BATCH"
+                continue
             RAW_EOD_DIR.mkdir(parents=True, exist_ok=True)
             filtered.to_csv(RAW_EOD_DIR / f"nifty200_eod_{date_value:%Y%m%d}.csv", index=False)
             return filtered, date_value, source_url
@@ -735,6 +759,7 @@ def main() -> int:
     parser.add_argument("--baseline-eod", default="2026-09-23", help="Existing DB baseline EOD date used to avoid double-counting old monthly volume")
     parser.add_argument("--allow-no-data", action="store_true", help="Deprecated compatibility flag; retrieval failures still exit nonzero")
     parser.add_argument("--sleep", type=float, default=0.4)
+    parser.add_argument("--session-evidence", type=Path, help="Reviewed Phase 7 calendar evidence for the complete lookup interval")
     args = parser.parse_args()
 
     started = dt.datetime.now(dt.timezone.utc)
@@ -771,7 +796,12 @@ def main() -> int:
     previous = conn.execute("SELECT max(resolved_date) FROM eod_refresh_runs WHERE status='ok'").fetchone()[0]
     status["last_successful_session"] = previous or (previous_success or {}).get("resolved_date")
     try:
-        stocks_df, resolved_date, source = download_latest_stock_eod(conn, requested, args.lookback_days, args.sleep)
+        closes = None
+        if args.session_evidence:
+            evidence = json.loads(args.session_evidence.read_text(encoding="utf-8-sig"))
+            closes = qualified_session_closes(evidence, (requested-dt.timedelta(days=args.lookback_days)).isoformat(),
+                                              requested.isoformat(), set(evidence["sessions"]))
+        stocks_df, resolved_date, source = download_latest_stock_eod(conn, requested, args.lookback_days, args.sleep, closes)
         if stocks_df.empty or resolved_date is None:
             no_data_message = f"No NSE EOD bhavcopy found. Attempts: {source}"
             status.update({"status": "no_data", "message": no_data_message})
