@@ -2,6 +2,7 @@ import { Card, StatCard, RegimeBadge, Table } from "@/components/UI";
 import { LineChart, Heatmap, BarChart } from "@/components/Charts";
 import {
   getRegimePredictions,
+  getRegimeSeparation,
   getRegimeTransitionMatrix,
   getRegimePerformance,
   formatPercent,
@@ -35,8 +36,7 @@ export function RegimePage() {
   }
 
   const xLabels = regimes.map((r) => r.month);
-  // Diagnostic carried on the newest record only.
-  const separation = [...regimes].reverse().find((r) => r.cluster_separation)?.cluster_separation;
+  const separation = getRegimeSeparation();
 
   /**
    * Warm-up months the walk-forward model could not score.
@@ -178,17 +178,14 @@ export function RegimePage() {
           }`}
         >
           <p className="font-semibold">
-            {separation.clusters_separate_returns
-              ? "Regimes separate forward returns"
-              : "Regimes do not separate forward returns"}
+            {separation.available === false ? "Forward-return diagnostic unavailable" : "Exploratory regime separation"}
           </p>
           <p className="mt-1">
-            Across {separation.observations} scored months, the mean next-month index
-            return differs between the {separation.groups} clusters by F ={" "}
-            {separation.f_statistic} (5% critical ≈ {separation.f_critical_approx}).
-            {separation.clusters_separate_returns
-              ? " That is above the threshold, so the clustering carries some forward-looking information."
-              : " That is below the threshold, so on this sample the regime labels are descriptive groupings rather than a validated forecast. They classify the past; they do not reliably predict the next month."}
+            {separation.available === false
+              ? separation.reason
+              : `Observations ${separation.observations}. F = ${separation.f_statistic?.toFixed(3)}. ${separation.p_value == null
+                  ? "This is the published baseline diagnostic."
+                  : `p = ${separation.p_value.toFixed(3)}. ANOVA assumes independent observations with equal variance.`}`}
           </p>
         </div>
       )}

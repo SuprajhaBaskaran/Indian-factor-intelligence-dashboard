@@ -6,6 +6,7 @@ import type {
 import {
   formatPercent,
   getBacktestSummary,
+  getAllocationDecisions,
   getEodRefreshStatus,
   getLatestAllocation,
   getLatestDecision,
@@ -14,15 +15,16 @@ import {
   getPortfolioTargets,
   getSectorExposure,
   getStocks,
-  getStockPrices,
+  getObservedQuote,
+  getDailyStockPrices,
+  getSnapshotStatus,
+  getNewsArticles,
 } from "@/lib/data";
 // User-specific holdings and cash are managed through useUserData/Supabase.
 
-export interface UserHolding {
-  symbol: string;
-  quantity: number;
-  avgPrice?: number;
-}
+import { evaluatePortfolio, type PortfolioContext } from "./portfolioEngine";
+import { type Holding, type RiskPreference } from "./portfolioInputs";
+export type UserHolding = Holding;
 
 export const excludedSymbols = [
   "ENRIN",
@@ -49,15 +51,16 @@ export interface RiskAssessment {
 export interface TradePlanRow {
   symbol: string;
   currentQuantity: number;
-  targetQuantity: number;
+  targetQuantity: number | null;
+  proposedQuantity: number | null;
   monthlyTradeQuantity: number;
   finalTradeQuantity: number;
-  latestPrice: number;
-  currentValue: number;
+  latestPrice: number | null;
+  currentValue: number | null;
   targetValue: number;
   tradeValue: number;
   targetWeight: number;
-  action: "BUY" | "ADD" | "SELL" | "REDUCE" | "HOLD" | "PAUSED" | "IGNORED";
+  action: "BUY" | "ADD" | "SELL" | "REDUCE" | "HOLD" | "PAUSED" | "WITHHELD";
   reason: string;
   factorReason: string;
   sector: string;
@@ -65,9 +68,10 @@ export interface TradePlanRow {
 
 export interface PortfolioPreview {
   rows: TradePlanRow[];
-  portfolioValue: number;
+  portfolioValue: number | null;
+  intelligence: ReturnType<typeof evaluatePortfolio>;
   investedAfter: number;
-  cashAfter: number;
+  cashAfter: number | null;
   stockCountAfter: number;
   newStocks: number;
   fullExits: number;
@@ -96,70 +100,10 @@ export interface CashDeploymentPlan {
   message: string;
 }
 
-export function sanitizeHoldings(rows: UserHolding[]): UserHolding[] {
-  const bySymbol = new Map<string, UserHolding>();
-  for (const row of rows) {
-    const symbol = String(row.symbol || "").trim().toUpperCase().replace(/-(EQ|BE|SM|BZ)$/i, "");
-    const quantity = Number(row.quantity);
-    if (!symbol || !Number.isFinite(quantity) || quantity < 0) continue;
-    const existing = bySymbol.get(symbol);
-    bySymbol.set(symbol, {
-      symbol,
-      quantity: (existing?.quantity || 0) + quantity,
-      avgPrice: row.avgPrice,
-    });
-  }
-  return Array.from(bySymbol.values()).sort((a, b) => a.symbol.localeCompare(b.symbol));
-}
-
-export function parseHoldingsText(text: string): UserHolding[] {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const rows = lines
-    .map((line) => {
-      const [symbolRaw, qtyRaw, avgRaw] = line.split(/[,\t ]+/);
-      return {
-        symbol: symbolRaw,
-        quantity: Number(qtyRaw),
-        avgPrice: avgRaw ? Number(avgRaw) : undefined,
-      };
-    })
-    .filter((row) => row.symbol && Number.isFinite(row.quantity));
-  return sanitizeHoldings(rows);
-}
-
-export function parseHoldingsCsv(text: string): UserHolding[] {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (lines.length === 0) return [];
-
-  const splitLine = (line: string) => line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map((cell) => cell.replace(/^"|"$/g, "").trim());
-  const header = splitLine(lines[0]).map((cell) => cell.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  const symbolIndex = header.findIndex((cell) =>
-    ["symbol", "tradingsymbol", "ticker", "scrip", "stock", "instrument", "instrumentname"].includes(cell)
-  );
-  const qtyIndex = header.findIndex((cell) => ["quantity", "qty", "holdingqty", "shares", "netqty"].includes(cell));
-  const avgIndex = header.findIndex((cell) => ["avgprice", "averageprice", "avgcost", "costprice"].includes(cell));
-
-  const dataLines = symbolIndex >= 0 && qtyIndex >= 0 ? lines.slice(1) : lines;
-  const fallbackSymbolIndex = symbolIndex >= 0 ? symbolIndex : 0;
-  const fallbackQtyIndex = qtyIndex >= 0 ? qtyIndex : 1;
-
-  return sanitizeHoldings(
-    dataLines.map((line) => {
-      const cells = splitLine(line);
-      return {
-        symbol: cells[fallbackSymbolIndex],
-        quantity: Number(String(cells[fallbackQtyIndex] || "").replace(/,/g, "")),
-        avgPrice: avgIndex >= 0 ? Number(String(cells[avgIndex] || "").replace(/,/g, "")) : undefined,
-      };
-    })
-  );
-}
-
-export function getLatestPrice(symbol: string): number {
-  const rows = getStockPrices(symbol);
-  if (rows.length === 0) return 0;
-  const latest = rows[rows.length - 1];
-  return latest.adjusted_close || latest.close || 0;
+export function getLatestPrice(symbol: string): number | null {
+  const quote = getObservedQuote(symbol);
+  return quote.valuation_permitted && quote.raw_price != null && Number.isFinite(quote.raw_price) && quote.raw_price > 0
+    ? quote.raw_price : null;
 }
 
 export function assessDailyRisk(): RiskAssessment {
@@ -177,10 +121,11 @@ export function assessDailyRisk(): RiskAssessment {
     triggers.push(`Meaningful monthly change: ${formatPercent(allocation.turnover, 0)} turnover.`);
   }
 
-  if (allocation && allocation.regime_confidence < 0.45) {
+  const confidence = allocation?.regime_confidence;
+  if (confidence != null && confidence < 0.45) {
     score += 2;
     triggers.push("Model confidence is low.");
-  } else if (allocation && allocation.regime_confidence < 0.6) {
+  } else if (confidence != null && confidence < 0.6) {
     score += 1;
     triggers.push("Model confidence is moderate.");
   }
@@ -231,295 +176,76 @@ export function assessDailyRisk(): RiskAssessment {
   };
 }
 
-export function buildTradePlan(
-  holdings: UserHolding[],
-  cash = 0,
-  minimumTradeValue = 1000
-): PortfolioPreview {
-  const targets = getPortfolioTargets();
-  const stocks = getStocks();
+export function snapshotPortfolioContext(now = new Date().toISOString()): PortfolioContext {
+  const manifest = getSnapshotStatus()?.manifest;
   const decision = getLatestDecision();
-  const rebalanceApproved = decision?.decision === "REBALANCE" || decision?.decision === "DEFENSIVE";
-  const targetMap = new Map(targets.map((target) => [target.symbol, target]));
-  const holdingMap = new Map(sanitizeHoldings(holdings).map((holding) => [holding.symbol, holding]));
-  const symbols = Array.from(new Set([...targetMap.keys(), ...holdingMap.keys()])).sort();
+  const model = manifest?.portfolio_target_contract;
+  const stance = getAllocationDecisions().find(row=>row.month === decision?.month)?.decision ?? decision?.decision;
+  const configured = model && model.signalMonth === decision?.month && decision.decision_status === "finalized" &&
+    decision.stock_execution_available === true && manifest?.readiness.executable_portfolio_targets?.status === "ready";
+  const sectors = new Map(getStocks().map((stock) => [stock.symbol, stock.sector ?? "Unknown"]));
   const risk = assessDailyRisk();
-
-  const holdingsValue = Array.from(holdingMap.values()).reduce(
-    (sum, holding) => sum + holding.quantity * getLatestPrice(holding.symbol),
-    0
-  );
-  const portfolioValue = holdingsValue + cash;
-
-  const rows = symbols.map((symbol) => {
-    const holding = holdingMap.get(symbol);
-    const target = targetMap.get(symbol);
-    const latestPrice = getLatestPrice(symbol);
-    const currentQuantity = holding?.quantity || 0;
-    const currentValue = currentQuantity * latestPrice;
-    const targetWeight = target?.target_weight || 0;
-    const targetValue = portfolioValue * targetWeight;
-    const targetQuantity = latestPrice > 0 ? Math.floor(targetValue / latestPrice) : 0;
-    const monthlyTradeQuantity = targetQuantity - currentQuantity;
-    let finalTradeQuantity = rebalanceApproved ? monthlyTradeQuantity : 0;
-
-    if (rebalanceApproved && monthlyTradeQuantity > 0 && risk.status === "Caution") {
-      finalTradeQuantity = Math.floor(monthlyTradeQuantity * 0.5);
-    }
-    if (rebalanceApproved && monthlyTradeQuantity > 0 && ["Danger", "Extreme"].includes(risk.status)) {
-      finalTradeQuantity = 0;
-    }
-    if (Math.abs(finalTradeQuantity * latestPrice) > 0 && Math.abs(finalTradeQuantity * latestPrice) < minimumTradeValue) {
-      finalTradeQuantity = 0;
-    }
-
-    const tradeValue = Math.abs(finalTradeQuantity * latestPrice);
-    let action: TradePlanRow["action"] = "HOLD";
-    if (!rebalanceApproved && monthlyTradeQuantity !== 0) action = "HOLD";
-    else if (monthlyTradeQuantity > 0 && finalTradeQuantity === 0 && risk.status !== "Normal") action = "PAUSED";
-    else if (monthlyTradeQuantity !== 0 && finalTradeQuantity === 0) action = "IGNORED";
-    else if (finalTradeQuantity > 0 && currentQuantity === 0) action = "BUY";
-    else if (finalTradeQuantity > 0) action = "ADD";
-    else if (finalTradeQuantity < 0 && targetQuantity === 0) action = "SELL";
-    else if (finalTradeQuantity < 0) action = "REDUCE";
-
-    const sector = stocks.find((stock) => stock.symbol === symbol)?.sector || "Unknown";
-    const factorReason = target?.factor_sources?.join(", ") || "Not in current target";
-    const reason =
-      !rebalanceApproved && monthlyTradeQuantity !== 0
-        ? "Monthly rebalance gate did not pass; shown for transparency only."
-        : action === "PAUSED"
-        ? "New buy paused by daily risk overlay."
-        : action === "IGNORED"
-        ? "Trade is below the minimum practical trade value."
-        : target
-        ? `Selected by ${factorReason}.`
-        : "Removed from the current target portfolio.";
-
-    return {
-      symbol,
-      currentQuantity,
-      targetQuantity,
-      monthlyTradeQuantity,
-      finalTradeQuantity,
-      latestPrice,
-      currentValue,
-      targetValue,
-      tradeValue,
-      targetWeight,
-      action,
-      reason,
-      factorReason,
-      sector,
-    };
-  });
-
-  const cashLimitedSymbols = new Set<string>();
-  if (rebalanceApproved) {
-    let cashAvailableForBuys =
-      cash +
-      rows
-        .filter((row) => row.finalTradeQuantity < 0)
-        .reduce((sum, row) => sum + Math.abs(row.finalTradeQuantity) * row.latestPrice, 0);
-
-    for (const row of rows) {
-      if (row.finalTradeQuantity <= 0) continue;
-      const wantedQuantity = row.finalTradeQuantity;
-      const affordableQuantity = row.latestPrice > 0 ? Math.floor(cashAvailableForBuys / row.latestPrice) : 0;
-      const cappedQuantity = Math.min(wantedQuantity, affordableQuantity);
-      if (cappedQuantity < wantedQuantity) {
-        cashLimitedSymbols.add(row.symbol);
-        row.finalTradeQuantity = cappedQuantity;
-      }
-      cashAvailableForBuys -= Math.max(0, row.finalTradeQuantity) * row.latestPrice;
-      row.tradeValue = Math.abs(row.finalTradeQuantity * row.latestPrice);
-
-      if (row.finalTradeQuantity === 0) {
-        row.action = "PAUSED";
-        row.reason = "Not enough cash available after sells/reductions.";
-      } else if (cashLimitedSymbols.has(row.symbol)) {
-        row.reason = `Partially sized because cash is limited. ${row.reason}`;
-      }
-    }
-  }
-
-  const investedAfter = rows.reduce((sum, row) => {
-    const finalQuantity = row.currentQuantity + row.finalTradeQuantity;
-    return sum + finalQuantity * row.latestPrice;
-  }, 0);
-  const cashAfter = portfolioValue - investedAfter;
-  const stockCountAfter = rows.filter((row) => row.currentQuantity + row.finalTradeQuantity > 0).length;
-  const newStocks = rows.filter((row) => row.currentQuantity === 0 && row.currentQuantity + row.finalTradeQuantity > 0).length;
-  const fullExits = rows.filter((row) => row.currentQuantity > 0 && row.currentQuantity + row.finalTradeQuantity === 0).length;
-  const largestHolding =
-    [...rows].sort(
-      (a, b) =>
-        (b.currentQuantity + b.finalTradeQuantity) * b.latestPrice -
-        (a.currentQuantity + a.finalTradeQuantity) * a.latestPrice
-    )[0] || null;
-
-  const sectorWeights = new Map<string, number>();
-  for (const row of rows) {
-    const value = (row.currentQuantity + row.finalTradeQuantity) * row.latestPrice;
-    if (value <= 0) continue;
-    sectorWeights.set(row.sector, (sectorWeights.get(row.sector) || 0) + value / Math.max(investedAfter, 1));
-  }
-  const largestSectorEntry = Array.from(sectorWeights.entries()).sort((a, b) => b[1] - a[1])[0] || null;
-
-  const warnings: string[] = [];
-  if (risk.status !== "Normal") warnings.push(risk.summary);
-  if (stockCountAfter > 45) warnings.push("The portfolio has many positions; small accounts may face tiny trade sizes.");
-  if (cashAfter < 0) warnings.push("The plan needs more cash than available after rounding.");
-  if (cashLimitedSymbols.size > 0) {
-    warnings.push("Some buy trades were reduced or paused because available cash is not enough.");
-  }
-  if (largestSectorEntry && largestSectorEntry[1] > 0.25) {
-    warnings.push(`${largestSectorEntry[0]} is a large sector exposure at ${formatPercent(largestSectorEntry[1], 1)}.`);
-  }
-
   return {
-    rows,
-    portfolioValue,
-    investedAfter,
-    cashAfter,
-    stockCountAfter,
-    newStocks,
-    fullExits,
-    largestHolding,
-    largestSector: largestSectorEntry
-      ? { sector: largestSectorEntry[0], weight: largestSectorEntry[1] }
-      : null,
-    warnings,
+    snapshotId: manifest?.generation_id ?? null, modelVersion: manifest?.model_configuration_version ?? null,
+    modelRunId: configured ? model.modelRunId : undefined, cutoff: manifest?.information_cutoff ?? null, now,
+    quoteClock: manifest?.quote_calendar_contract,
+    strategic: {status: decision?.decision_status === "preview" ? "preview" : configured ? "finalized" : "unavailable",
+      stance: stance ?? "Unavailable", verified: Boolean(configured),
+      targets: configured ? getPortfolioTargets(model.signalMonth).map(row => ({
+        symbol:row.symbol, weight:row.target_weight, sector:sectors.get(row.symbol) ?? "Unknown",
+      })) : []},
+    quote: getObservedQuote, sector: symbol => sectors.get(symbol) ?? "Unknown",
+    history: symbol => ({
+      closes: getDailyStockPrices(symbol),
+      issuerEvidence: getNewsArticles().filter(a => a.entity_matches?.some(m => m.symbol === symbol && m.verification === "matched"))
+        .map(a=>({url:a.url, publishedAt:a.published_at, title:a.title})),
+    }),
+    buyRestriction: risk.status !== "Normal",
   };
 }
 
-export function buildCashDeploymentPlan(
-  cash: number,
-  candidateSymbols: string[] = [],
-  minimumTradeValue = 1000
-): CashDeploymentPlan {
-  const availableCash = Math.max(0, Number.isFinite(cash) ? cash : 0);
-  const decision = getLatestDecision();
-  const risk = assessDailyRisk();
-  const rebalanceApproved = decision?.decision === "REBALANCE" || decision?.decision === "DEFENSIVE";
-  const targets = getPortfolioTargets().filter((target) => target.target_weight > 0);
-  const normalizedCandidates = candidateSymbols.map((symbol) => symbol.trim().toUpperCase()).filter(Boolean);
-  const allowed = normalizedCandidates.length > 0 ? new Set(normalizedCandidates) : null;
-  const selectedTargets = targets
-    .filter((target) => !allowed || allowed.has(target.symbol))
-    .sort((a, b) => b.target_weight - a.target_weight);
-
-  const pricedTargets = selectedTargets
-    .map((target) => ({
-      target,
-      price: getLatestPrice(target.symbol),
-    }))
-    .filter((row) => row.price > 0);
-
-  const cheapest = [...pricedTargets].sort((a, b) => a.price - b.price)[0];
-
-  if (!rebalanceApproved) {
-    return {
-      rows: [],
-      totalUsed: 0,
-      cashLeft: availableCash,
-      minimumNeeded: Math.max(cheapest?.price || 0, minimumTradeValue),
-      minimumNeededSymbol: cheapest?.target.symbol || null,
-      action: "Wait",
-      message: "Current monthly decision is RETAIN. Do not deploy fresh cash automatically; keep cash until the rebalance gate approves action.",
-    };
-  }
-
-  if (risk.status === "Danger" || risk.status === "Extreme") {
-    return {
-      rows: [],
-      totalUsed: 0,
-      cashLeft: availableCash,
-      minimumNeeded: Math.max(cheapest?.price || 0, minimumTradeValue),
-      minimumNeededSymbol: cheapest?.target.symbol || null,
-      action: "Wait",
-      message: `${risk.status} risk today. Do not add fresh exposure; keep cash and re-check after the next EOD update.`,
-    };
-  }
-
-  const deploymentCash = risk.status === "Caution" ? availableCash * 0.5 : availableCash;
-  const action: CashDeploymentPlan["action"] = risk.status === "Caution" ? "Stagger" : "Deploy";
-
-  if (availableCash <= 0) {
-    return {
-      rows: [],
-      totalUsed: 0,
-      cashLeft: availableCash,
-      minimumNeeded: cheapest?.price || 0,
-      minimumNeededSymbol: cheapest?.target.symbol || null,
-      action,
-      message: "Enter cash available to see what can actually be bought.",
-    };
-  }
-
-  if (!cheapest || deploymentCash < cheapest.price || deploymentCash < minimumTradeValue) {
-    return {
-      rows: [],
-      totalUsed: 0,
-      cashLeft: availableCash,
-      minimumNeeded: Math.max(cheapest?.price || 0, minimumTradeValue),
-      minimumNeededSymbol: cheapest?.target.symbol || null,
-      action,
-      message: cheapest
-        ? `Cash is too low to place a practical buy. You need at least ${formatCurrency(Math.max(cheapest.price, minimumTradeValue))} to buy the smallest practical target trade.`
-        : "No priced model basket stocks are available for the selected symbols.",
-    };
-  }
-
-  const weightSum = pricedTargets.reduce((sum, row) => sum + row.target.target_weight, 0) || 1;
-  let remainingCash = deploymentCash;
-  const rows: CashDeploymentRow[] = [];
-
-  for (const { target, price } of pricedTargets) {
-    const modelValue = deploymentCash * (target.target_weight / weightSum);
-    const quantity = Math.floor(modelValue / price);
-    const buyValue = quantity * price;
-    if (quantity <= 0 || buyValue < minimumTradeValue || buyValue > remainingCash) continue;
-    rows.push({
-      symbol: target.symbol,
-      quantity,
-      latestPrice: price,
-      buyValue,
-      modelValue,
-      modelWeight: target.target_weight,
-      reason: `Sized from available cash using current model basket weight.`,
-    });
-    remainingCash -= buyValue;
-  }
-
-  if (rows.length === 0) {
-    return {
-      rows: [],
-      totalUsed: 0,
-      cashLeft: availableCash,
-      minimumNeeded: Math.max(cheapest.price, minimumTradeValue),
-      minimumNeededSymbol: cheapest.target.symbol,
-      action,
-      message: `Cash is available, but each model-sized buy is below the minimum trade value of ${formatCurrency(minimumTradeValue)}. Increase cash or lower the minimum trade value.`,
-    };
-  }
-
-  const totalUsed = rows.reduce((sum, row) => sum + row.buyValue, 0);
+export function buildTradePlan(holdings: UserHolding[], cash = 0, minimumTradeValue = 1000,
+                               preference: RiskPreference = "moderate", version: number | null = null): PortfolioPreview {
+  const intelligence = evaluatePortfolio({holdings,cash,minimumTradeValue,preference,version}, snapshotPortfolioContext());
+  const rows = intelligence.rows.map(row => ({
+    symbol:row.symbol, currentQuantity:row.quantity, targetQuantity:row.desired, proposedQuantity:row.proposed,
+    monthlyTradeQuantity:row.proposed ?? 0, finalTradeQuantity:row.feasible ?? 0, latestPrice:row.price === null ? null : row.price/100,
+    currentValue:row.observedValue, targetValue:row.desired !== null && row.price !== null ? row.desired*row.price/100 : 0,
+    tradeValue:Math.abs(row.feasible??0)*(row.price??0)/100,
+    targetWeight:row.targetWeight, action:row.action, reason:row.reasonCodes.join(" · "),
+    factorReason:"Snapshot target evidence", sector:row.sector,
+  }));
+  const largestSector = Object.entries(intelligence.sectors).sort((a,b)=>b[1]-a[1])[0];
   return {
-    rows,
-    totalUsed,
-    cashLeft: availableCash - totalUsed,
-    minimumNeeded: Math.max(cheapest.price, minimumTradeValue),
-    minimumNeededSymbol: cheapest.target.symbol,
-    action,
-    message:
-      action === "Stagger"
-        ? `Daily risk is Caution. Deploy only about half today: buy ${rows.length} stock${rows.length === 1 ? "" : "s"} using ${formatCurrency(totalUsed)} and keep ${formatCurrency(availableCash - totalUsed)} as cash.`
-        : `Buy ${rows.length} stock${rows.length === 1 ? "" : "s"} using ${formatCurrency(totalUsed)}. Keep ${formatCurrency(availableCash - totalUsed)} as leftover cash.`,
+    intelligence,rows,portfolioValue:intelligence.total,
+    investedAfter:intelligence.investedSubtotal+intelligence.costs.purchase-intelligence.costs.sale,
+    cashAfter:intelligence.costs.settledAfter,stockCountAfter:rows.filter(r=>r.currentQuantity+r.finalTradeQuantity>0).length,
+    newStocks:rows.filter(r=>r.currentQuantity===0 && r.finalTradeQuantity>0).length,
+    fullExits:rows.filter(r=>r.currentQuantity>0 && r.currentQuantity===-r.finalTradeQuantity).length,
+    largestHolding:intelligence.valuation==="verified_current" ? [...rows].filter(r=>r.currentQuantity>0)
+      .sort((a,b)=>(b.currentValue??0)-(a.currentValue??0))[0]??null : null,
+    largestSector:largestSector ? {sector:largestSector[0],weight:largestSector[1]} : null,
+    warnings:intelligence.reasons,
   };
 }
 
-export function formatCurrency(value: number): string {
+export function buildCashDeploymentPlan(cash: number, candidateSymbols: string[] = [], minimumTradeValue = 1000,
+                                        holdings: UserHolding[] = [], preference: RiskPreference = "moderate", version: number|null = null): CashDeploymentPlan {
+  const result = evaluatePortfolio({holdings,cash,preference,version,minimumTradeValue,buyOnly:true,candidateSymbols},snapshotPortfolioContext());
+  const rows = result.rows.flatMap(row => row.feasible && row.feasible>0 && row.price !== null ? [{
+    symbol:row.symbol, quantity:row.feasible, latestPrice:row.price/100, buyValue:row.feasible*row.price/100,
+    modelValue:(row.desired??0)*row.price/100, modelWeight:row.targetWeight, reason:row.reasonCodes.join(" · "),
+  }] : []);
+  const minimum = result.proposalEligible ? result.rows.filter(r=>r.price!==null && r.targetWeight>0)
+    .map(r=>Math.max(1,Math.ceil(minimumTradeValue*100/(r.price as number)))*(r.price as number)/100)
+    .sort((a,b)=>a-b)[0] : undefined;
+  return {rows,totalUsed:result.costs.purchase+result.costs.buyCost,cashLeft:result.costs.settledAfter??0,
+    minimumNeeded:minimum??0,minimumNeededSymbol:null,action:rows.length?"Deploy":"Wait",
+    message:result.reasons.length?result.reasons.join(" · "):rows.length?"Feasible proposals based on settled cash and estimated costs.":"No purchase meets the applicable cash, minimum size and risk constraints."};
+}
+
+export function formatCurrency(value: number | null): string {
+  if (value === null) return "Unavailable";
   if (!Number.isFinite(value)) return "—";
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -553,7 +279,7 @@ export function tradePlanToCsv(rows: TradePlanRow[]): string {
       row.monthlyTradeQuantity,
       row.finalTradeQuantity,
       row.action,
-      row.latestPrice.toFixed(2),
+      row.latestPrice?.toFixed(2) ?? "",
       row.tradeValue.toFixed(2),
       row.targetWeight.toFixed(6),
       row.reason,
@@ -580,30 +306,11 @@ export function buildDeterministicExplanation(
   risk: RiskAssessment,
   rows: TradePlanRow[]
 ): string {
-  const decision = getLatestDecision();
-  const paused = rows.filter((row) => row.action === "PAUSED");
-  const executable = rows.filter((row) => row.finalTradeQuantity !== 0);
-  const sells = executable.filter((row) => row.finalTradeQuantity < 0);
-  const buys = executable.filter((row) => row.finalTradeQuantity > 0);
-  const rawChanges = rows.filter((row) => row.monthlyTradeQuantity !== 0);
-
-  if ((decision?.decision || "RETAIN") === "RETAIN") {
-    return `The monthly decision is RETAIN, so raw model changes are shown for transparency but no automatic rebalance trades are generated. ${rawChanges.length} rows differ from the raw target, but the rebalance gate did not approve execution.`;
+  if (!rows.length || rows.every((row) => row.action === "WITHHELD")) {
+    return "Personalized proposals are withheld because verified inputs are incomplete. Holding research remains available where supported.";
   }
-
-  if (risk.status === "Normal") {
-    return `Daily risk is Normal, so the full monthly plan can be executed. The current plan has ${buys.length} buy/add trades and ${sells.length} sell/reduce trades after the minimum-trade filter.`;
-  }
-
-  if (risk.status === "Caution") {
-    return `Daily risk is Caution. The product keeps sell/reduce trades active and cuts new buys to a staggered quantity. This avoids adding full fresh exposure while still letting you clean up positions the model wants reduced or removed. ${paused.length} trades are paused or ignored today.`;
-  }
-
-  if (risk.status === "Danger") {
-    return `Daily risk is Danger. New buy trades are paused today, while sell/reduce trades remain executable because they reduce exposure. Re-check after the next EOD update before adding fresh positions.`;
-  }
-
-  return `Daily risk is Extreme. The defensive rule pauses new buys and keeps only risk-reducing actions available. This is not a new monthly model portfolio; it is an execution guardrail until risk normalizes.`;
+  const eligible = rows.filter(row => row.finalTradeQuantity!==0).length;
+  return `${eligible} feasible proposal rows after verified quote, settlement and risk checks. Market overlay ${risk.status}. No orders were placed.`;
 }
 
 export function getDecisionSnapshot(): {

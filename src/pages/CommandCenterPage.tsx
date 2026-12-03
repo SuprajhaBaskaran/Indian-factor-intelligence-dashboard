@@ -5,7 +5,7 @@ import { AlertTriangle, TrendingUp, TrendingDown, Minus, ShieldAlert, WalletCard
 import { Badge, ProgressBar, StatCard } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
 import { formatPercent, getOverviewData, getMarketIndex, getMacroData } from "@/lib/data";
-import { formatCurrency, getDecisionSnapshot, buildTradePlan, getLatestPrice } from "@/lib/product";
+import { formatCurrency, getDecisionSnapshot, buildTradePlan } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 
 function getMarketStanceLabel(regime: string | undefined): { label: string; color: string; icon: React.ReactNode } {
@@ -17,13 +17,10 @@ function getMarketStanceLabel(regime: string | undefined): { label: string; colo
   return { label: "NEUTRAL", color: "slate", icon: <Minus className="h-4 w-4" /> };
 }
 
-function getActionLabel(decision: string | undefined, riskStatus: string): { label: string; color: string; description: string } {
-  if (decision === "REBALANCE" && riskStatus === "Normal") return { label: "REVIEW PLAN", color: "green", description: "The model has approved a monthly rebalance and daily risk conditions are normal. Review the suggested changes in My Plan." };
-  if (decision === "REBALANCE" && riskStatus === "Caution") return { label: "STAGGER NEW BUYS", color: "amber", description: "The model has approved a rebalance but daily risk is elevated. New buys should be staggered." };
-  if (decision === "REBALANCE" && (riskStatus === "Danger" || riskStatus === "Extreme")) return { label: "WAIT", color: "red", description: "The model has approved a rebalance but daily risk is high. New buys are paused; only risk-reducing trades are allowed." };
-  if (decision === "DEFENSIVE") return { label: "REDUCE RISK", color: "amber", description: "The model recommends a defensive posture. Reduce unwanted positions first." };
-  if (decision === "RETAIN") return { label: "HOLD", color: "slate", description: "The model recommends retaining the current allocation. No automatic rebalance is needed." };
-  return { label: "HOLD", color: "slate", description: "No action required at this time." };
+function getActionLabel(decision: string | undefined, eligible: boolean) {
+  return {label:decision ?? "UNAVAILABLE",color:"slate",description:eligible
+    ? "Strategic stance and personalized proposal eligibility are evaluated separately."
+    : "Market stance is research context. Personalized proposals are withheld until verified inputs are available."};
 }
 
 export function CommandCenterPage({
@@ -36,21 +33,22 @@ export function CommandCenterPage({
   const userData = useUserData();
   const [holdings, setHoldings] = useState<{symbol:string;quantity:number;avgPrice?:number}[]>([]);
   const [cash, setCash] = useState(0);
+  const [version,setVersion] = useState<number|null>(null);
   const [portfolioLoading, setPortfolioLoading] = useState(true);
   const [portfolioError, setPortfolioError] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    Promise.all([userData.getHoldings(), userData.getCash()]).then(([h, c]) => {
-      if (!cancelled) { setHoldings(h); setCash(c); setPortfolioLoading(false); }
+    userData.getPortfolioState().then(({holdings:h,cash:c,version}) => {
+      if (!cancelled) { setHoldings(h); setCash(c); setVersion(version); setPortfolioLoading(false); }
     }).catch(() => { if (!cancelled) { setPortfolioError(true); setPortfolioLoading(false); } });
     return () => { cancelled = true; };
   }, [userData]);
   const overview = getOverviewData();
   const { decision, allocation, risk, latestMonth, latestEod } = getDecisionSnapshot();
-  const preview = buildTradePlan(holdings, cash);
-  const portfolioPricesComplete = holdings.every((holding) => getLatestPrice(holding.symbol) > 0);
-  const isRetainDecision = (decision?.decision || "RETAIN") === "RETAIN";
   const experience = readUserExperience(user.id);
+  const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
+  const portfolioPricesComplete = preview.portfolioValue !== null;
+  const isRetainDecision = (decision?.decision || "RETAIN") === "RETAIN";
   const journey = getUserJourney(experience);
   const firstName = user.name?.trim().split(/\s+/)[0];
   const hour = new Date().getHours();
@@ -63,7 +61,7 @@ export function CommandCenterPage({
 
   const regime = overview?.regime_label;
   const marketStance = getMarketStanceLabel(regime);
-  const action = getActionLabel(decision?.decision, risk.status);
+  const action = getActionLabel(preview.intelligence.provenance.strategyStance, preview.intelligence.proposalEligible);
 
   const marketIndex = getMarketIndex();
   const latestMarket = marketIndex[marketIndex.length - 1];
@@ -137,13 +135,13 @@ export function CommandCenterPage({
           <StatCard
             label="Portfolio Value"
             value={portfolioPricesComplete ? formatCurrency(preview.portfolioValue) : "Unavailable"}
-            subvalue={portfolioPricesComplete ? "Holdings + cash" : "Price missing for one or more holdings"}
+            subvalue={`${preview.intelligence.valuation.replaceAll("_"," ")} · ${preview.intelligence.coverage.valued}/${preview.intelligence.coverage.total} holdings · ${preview.intelligence.reviewCount} flagged for review`}
             icon={<WalletCards className="h-5 w-5" />}
             color="slate"
           />
           <StatCard
             label="Invested"
-            value={portfolioPricesComplete ? formatCurrency(preview.portfolioValue - (cash || 0)) : "Unavailable"}
+            value={portfolioPricesComplete ? formatCurrency(preview.intelligence.investedSubtotal) : "Unavailable"}
             subvalue={`${preview.stockCountAfter} stocks`}
             icon={<TrendingUp className="h-5 w-5" />}
             color="blue"
@@ -170,7 +168,7 @@ export function CommandCenterPage({
               ? "Your portfolio can be adjusted to match the model's current recommendations. No restrictions on new buys."
               : risk.status === "Caution"
               ? "You can still adjust your portfolio, but new purchases should be spread over time rather than invested all at once."
-              : "New purchases are paused. Only risk-reducing trades (selling or reducing positions) are recommended at this time."}
+              : "The market overlay restricts new buys. Verified personal evidence determines whether any proposal is feasible."}
           </p>
         </div>
         </>}

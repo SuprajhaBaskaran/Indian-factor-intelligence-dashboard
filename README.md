@@ -773,55 +773,10 @@ The LLM must only explain these structured outputs. It must not decide trades or
 
 ## Automated Vercel Data Refresh
 
-The deployed Vercel dashboard is a static frontend that reads generated JSON from:
+The static dashboard selects one validated generation through `public/data/snapshot-pointer.json`. Deployments without a pointer use the committed historical baseline. Generated snapshots keep their own source dates and per-component readiness.
 
-```text
-public/data/*.json
-```
+The EOD workflow retains native weekday scheduling at 20:00 IST, external repository dispatch, and manual workflow dispatch. The production job runs only from `main` with a shared concurrency group. It stages a database copy and data artifacts, validates them, and publishes the snapshot and matching SQLite in one Git commit. A failed fetch or an upstream source change leaves the previous snapshot active. See [Phase 2B operations](PHASE_2B_DATA_INTEGRITY.md).
 
-For automatic EOD updates, the repository includes:
-
-```text
-.github/workflows/daily-eod-refresh.yml
-```
-
-Daily automation is handled by cron-job.org, which triggers the GitHub Actions workflow through `repository_dispatch` at:
-
-```text
-Monday-Friday, 18:30 IST
-```
-
-GitHub's native scheduled cron was removed because it can run late and create duplicate delayed EOD runs. The workflow now runs from cron-job.org or from the manual GitHub **Run workflow** button.
-
-```text
-daily_eod_refresh.py
-        ↓
-run_langgraph_pipeline.py
-        ↓
-commit updated public/data/*.json and SQLite snapshot
-        ↓
-push to GitHub
-        ↓
-Vercel auto-redeploys
-```
-
-You can also run it manually from GitHub:
-
-```text
-Actions → Daily EOD Refresh → Run workflow
-```
-
-If you want optional Groq explanations in the automated workflow, add this repository secret:
-
-```text
-GROQ_API_KEY
-```
-
-External cron setup details:
-
-```text
-EXTERNAL_CRON_SETUP.md
-```
 
 ## SQLite Data
 

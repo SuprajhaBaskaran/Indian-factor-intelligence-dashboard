@@ -127,7 +127,7 @@ def groq_explanation(state: PipelineState) -> str:
 def open_database_node(state: PipelineState) -> PipelineState:
     if not rp.INPUT_DB.exists():
         return {"warnings": [f"Input database missing: {rp.INPUT_DB}"], "route": "data_failed"}
-    return {"conn": sqlite3.connect(str(rp.INPUT_DB)), "warnings": [], "route": "ok"}
+    return {"conn": sqlite3.connect(rp.INPUT_DB.resolve().as_uri() + "?mode=ro", uri=True), "warnings": [], "route": "ok"}
 
 
 def rss_news_node(state: PipelineState) -> PipelineState:
@@ -201,7 +201,7 @@ def diagnostics_node(state: PipelineState) -> PipelineState:
 
 
 def backtest_node(state: PipelineState) -> PipelineState:
-    bt_portfolio, bt_summary = rp.backtest_agent(state["conn"], state["allocations"], state["rebalance_trades"], state["regime_preds"])
+    bt_portfolio, bt_summary = rp.backtest_agent(state["allocations"], state["regime_preds"])
     return {"bt_portfolio": bt_portfolio, "bt_summary": bt_summary}
 
 
@@ -244,7 +244,8 @@ def explanation_node(state: PipelineState) -> PipelineState:
         state["bt_summary"],
         state["signal_events"],
     )
-    llm_text = groq_explanation(state)
+    llm_text = ("Groq explanation disabled for frozen replay." if os.environ.get("PIPELINE_AS_OF")
+                else groq_explanation(state))
     report = {
         "orchestration": "LangGraph StateGraph",
         "nodes": [
@@ -260,7 +261,7 @@ def explanation_node(state: PipelineState) -> PipelineState:
         "latest_snapshot": compact_latest_snapshot(state),
     }
     rp.write_json("langgraph_run_report", report)
-    (rp.PROJECT_DIR / "langgraph_run_report.md").write_text(
+    (rp.RUN_DIR / "langgraph_run_report.md").write_text(
         "# LangGraph Run Report\n\n"
         f"- Human approval required: {report['human_approval_required']}\n"
         f"- Warnings: {len(report['warnings'])}\n\n"
@@ -311,6 +312,7 @@ def write_manifest_node(state: PipelineState) -> PipelineState:
             str(rp.INPUT_DB), str(rp.SCRIPT_DIR), str(rp.JSON_DIR),
             started, (datetime.now(timezone.utc) - started).total_seconds(),
             news_mode=getattr(rp, "NEWS_MODE", None),
+            news_snapshot_path=str(rp.NEWS_SNAPSHOT),
         )
         rp.write_json("experiment_manifest", manifest)
         cs = manifest["caveat_summary"]
@@ -322,7 +324,7 @@ def write_manifest_node(state: PipelineState) -> PipelineState:
             f"{cs['high']} high / {cs['medium']} medium / {cs['low']} low caveats"
         )
     except Exception as exc:
-        print(f"[Manifest] WARNING: could not write experiment manifest: {exc}")
+        raise RuntimeError("Required experiment manifest could not be written") from exc
     return {}
 
 
@@ -368,6 +370,7 @@ def build_graph():
 
 
 def main():
+    rp.validate_replay_destination()
     started = datetime.now(timezone.utc)
     print("=" * 60)
     print("Indian Regime/Factor/Portfolio LangGraph Orchestration")
@@ -376,11 +379,13 @@ def main():
     # `started_at` must be declared in PipelineState: LangGraph drops invoke
     # keys that the state schema does not name, which silently cost this run
     # its measured runtime in the manifest.
-    app.invoke({"started_at": started.isoformat()})
+    result = app.invoke({"started_at": started.isoformat()})
+    if result.get("route") == "data_failed":
+        raise RuntimeError("LangGraph stopped at data validation")
     print("=" * 60)
     print("LangGraph pipeline complete.")
     print(f"  JSON outputs: {rp.JSON_DIR}")
-    print(f"  Report: {rp.PROJECT_DIR / 'langgraph_run_report.md'}")
+    print(f"  Report: {rp.RUN_DIR / 'langgraph_run_report.md'}")
     print("=" * 60)
 
 

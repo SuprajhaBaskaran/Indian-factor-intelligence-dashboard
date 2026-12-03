@@ -12,12 +12,11 @@ import {
   downloadTextFile,
   formatCurrency,
   getLatestPrice,
-  parseHoldingsCsv,
-  parseHoldingsText,
   tradePlanToCsv,
   type UserHolding,
 } from "@/lib/product";
-import { useUserData, type UserHolding as PersistedHolding } from "@/lib/userData";
+import { useUserData } from "@/lib/userData";
+import { importHoldings } from "@/lib/portfolioInputs";
 import { getDecisionSnapshot } from "@/lib/product";
 import { getNifty500DataAudit, getPortfolioTargets, getRecommendationUniverses, getStockSymbols, getStocks } from "@/lib/data";
 
@@ -49,28 +48,12 @@ const actionDefinitions = [
   {
     label: "Hold / wait",
     tone: "slate",
-    body: "No trade is required now. Either your holding is close enough, the monthly gate says retain, risk paused buys, or the trade is too small.",
+    body: "No trade is required now. HOLD means exposure was evaluated and retained. WITHHELD means required evidence is missing.",
   },
 ];
 
-function getHoldingInputIssues(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line, index) => ({ line: line.trim(), lineNumber: index + 1 }))
-    .flatMap(({ line, lineNumber }) => {
-      const [symbolRaw, qtyRaw] = line.split(/[,\t ]+/);
-      if (!symbolRaw && !qtyRaw) return [];
-      const issues: string[] = [];
-      if (!symbolRaw) issues.push(`Holding ${lineNumber}: add a stock symbol or remove this row.`);
-      if (!qtyRaw || !Number.isFinite(Number(qtyRaw))) {
-        issues.push(`Holding ${lineNumber}: enter how many shares you own.`);
-      }
-      return issues;
-    });
-}
-
 function holdingsToText(rows: UserHolding[]): string {
-  return rows.map((row) => `${row.symbol},${row.quantity}${row.avgPrice ? `,${row.avgPrice}` : ""}`).join("\n");
+  return rows.map((row) => [row.symbol,row.quantity,row.avgPrice??"",row.isin??""].join(",")).join("\n");
 }
 
 function createBlankHoldingRows(rows: UserHolding[]): UserHolding[] {
@@ -82,11 +65,12 @@ function parseHoldingEditorRows(text: string): UserHolding[] {
   const rows = lines
     .map((line) => {
       const touched = line.trim().length > 0;
-      const [symbolRaw = "", qtyRaw = "", avgRaw = ""] = line.trim().split(/[,\t ]+/);
+      const [symbolRaw = "", qtyRaw = "", avgRaw = "", isin = ""] = line.includes(",") ? line.trim().split(",") : line.trim().split(/\s+/);
       return {
         symbol: symbolRaw.trim().toUpperCase(),
-        quantity: qtyRaw ? Number(qtyRaw) || 0 : 0,
-        avgPrice: avgRaw ? Number(avgRaw) || undefined : undefined,
+        quantity: qtyRaw ? Number(qtyRaw) : 0,
+        avgPrice: avgRaw ? Number(avgRaw) : undefined,
+        isin: isin || undefined,
         touched,
       };
     })
@@ -95,32 +79,23 @@ function parseHoldingEditorRows(text: string): UserHolding[] {
       symbol: row.symbol,
       quantity: row.quantity,
       avgPrice: row.avgPrice,
+      isin: row.isin,
     }));
   return createBlankHoldingRows(rows);
 }
 
-function formatPriceRange(price: number): string {
+function formatPriceRange(price: number | null): string {
+  if (price === null) return "Unavailable";
   if (!Number.isFinite(price) || price <= 0) return "—";
   return `${formatCurrency(price * 0.985)} - ${formatCurrency(price * 1.015)}`;
 }
 
-function formatShareCount(quantity: number): string {
+function formatShareCount(quantity: number|null): string {
+  if (quantity === null) return "Unavailable";
   return `${quantity} share${quantity === 1 ? "" : "s"}`;
 }
 
-function getHoldingCashValue(holding: UserHolding | undefined): { value: number; source: "latest" | "average" | "none" } {
-  if (!holding) return { value: 0, source: "none" };
-  const quantity = Number(holding.quantity);
-  if (!Number.isFinite(quantity) || quantity <= 0) return { value: 0, source: "none" };
 
-  const latestPrice = getLatestPrice(holding.symbol);
-  if (latestPrice > 0) return { value: quantity * latestPrice, source: "latest" };
-
-  const avgPrice = Number(holding.avgPrice || 0);
-  if (avgPrice > 0) return { value: quantity * avgPrice, source: "average" };
-
-  return { value: 0, source: "none" };
-}
 
 function getFreshPlanTone(action: string): { title: string; detail: string; color: "green" | "amber" | "slate" } {
   if (action === "Deploy") {
@@ -259,6 +234,8 @@ export function TradePlanPage() {
   const [bulkEntryText, setBulkEntryText] = useState("");
   const [cashText, setCashText] = useState("0");
   const [additionalCashText, setAdditionalCashText] = useState("0");
+  const [portfolioVersion, setPortfolioVersion] = useState<number|null>(null);
+  const preference = experience?.riskPreference ?? "moderate";
   const [dataLoading, setDataLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
@@ -271,8 +248,9 @@ export function TradePlanPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([userData.getHoldings(), userData.getCash()]).then(([savedHoldings, savedCash]) => {
+    userData.getPortfolioState().then(({holdings:savedHoldings,cash:savedCash,version}) => {
       if (cancelled) return;
+      setPortfolioVersion(version);
       setHoldingsText(holdingsToText(savedHoldings));
       setCashText(String(hasExistingInvestments ? savedCash : savedCash + pendingFreshMoney));
       setAdditionalCashText(hasExistingInvestments && pendingFreshMoney > 0 ? String(pendingFreshMoney) : "0");
@@ -292,19 +270,19 @@ export function TradePlanPage() {
     setRecommendationGenerated(false);
   }, [cashText, additionalCashText, minimumTradeText, mode]);
 
-  const deferredHoldingsText = useDeferredValue(holdingsText);
-  const holdings = useMemo(() => parseHoldingsText(deferredHoldingsText), [deferredHoldingsText]);
+  const holdings = useMemo(() => importHoldings(holdingsText).holdings, [holdingsText]);
   const hasHoldings = holdings.length > 0;
   const manualRows = useMemo(() => parseHoldingEditorRows(holdingsText), [holdingsText]);
-  const cash = Number(cashText) || 0;
-  const additionalCash = mode === "rebalance" ? Number(additionalCashText) || 0 : 0;
+  const cash = Number(cashText || "0");
+  const additionalCash = mode === "rebalance" ? Number(additionalCashText || "0") : 0;
   const planCash = cash + additionalCash;
   const normalizedPlanCashText = String(Number(planCash.toFixed(2)));
-  const minimumTradeValue = Number(minimumTradeText) || 0;
-  const holdingIssues = getHoldingInputIssues(holdingsText);
+  const minimumTradeValue = Number(minimumTradeText || "1000");
+  const holdingIssues = importHoldings(holdingsText).rejected.map(r=>`Row ${r.row} · ${r.reason}`);
+  const invalidDraft = holdingIssues.length > 0 || !Number.isFinite(cash) || cash < 0 || !Number.isFinite(additionalCash) || additionalCash < 0;
 
-  const preview = useMemo(() => buildTradePlan(holdings, planCash, minimumTradeValue), [holdings, planCash, minimumTradeValue]);
-  const cashPlan = useMemo(() => buildCashDeploymentPlan(cash, [], minimumTradeValue), [cash, minimumTradeValue]);
+  const preview = useMemo(() => buildTradePlan(holdings, invalidDraft ? NaN : planCash, minimumTradeValue, preference, portfolioVersion), [holdings, planCash, minimumTradeValue, preference, portfolioVersion, invalidDraft]);
+  const cashPlan = useMemo(() => buildCashDeploymentPlan(invalidDraft ? NaN : planCash, [], minimumTradeValue, holdings, preference, portfolioVersion), [planCash, minimumTradeValue, holdings, preference, portfolioVersion, invalidDraft]);
   const targets = getPortfolioTargets();
   const stocks = getStocks();
   const recommendationUniverses = getRecommendationUniverses();
@@ -370,11 +348,11 @@ export function TradePlanPage() {
       recommendationUniverses?.universes.nifty500.rows.find((row) => row.symbol === normalizedCustomQuery)
     : null;
   const customPlan = useMemo(
-    () => normalizedCustomQuery ? buildCashDeploymentPlan(planCash, [normalizedCustomQuery], minimumTradeValue) : null,
-    [minimumTradeValue, normalizedCustomQuery, planCash],
+    () => normalizedCustomQuery ? buildCashDeploymentPlan(invalidDraft ? NaN : planCash, [normalizedCustomQuery], minimumTradeValue, holdings, preference, portfolioVersion) : null,
+    [minimumTradeValue, normalizedCustomQuery, planCash, holdings, preference, portfolioVersion, invalidDraft],
   );
   const customTradeRow = normalizedCustomQuery ? preview.rows.find((row) => row.symbol === normalizedCustomQuery) : null;
-  const customPrice = normalizedCustomQuery ? getLatestPrice(normalizedCustomQuery) : 0;
+  const customPrice = normalizedCustomQuery ? getLatestPrice(normalizedCustomQuery) : null;
   const customHeldQuantity = holdings.find((holding) => holding.symbol === normalizedCustomQuery)?.quantity || 0;
   const customVerdict = useMemo(() => normalizedCustomQuery.length === 0
     ? null
@@ -386,7 +364,7 @@ export function TradePlanPage() {
               ? "amber" as const
               : "slate" as const,
           title: "Model view for your portfolio",
-          detail: `${normalizedCustomQuery} is in this month’s model basket at ${(customTradeRow.targetWeight * 100).toFixed(2)}%. You have ${formatShareCount(customHeldQuantity)}; model target is ${formatShareCount(customTradeRow.targetQuantity)}. Personal action: ${customTradeRow.action.toLowerCase()}${customTradeRow.tradeValue > 0 ? ` around ${formatCurrency(customTradeRow.tradeValue)}` : ""}.`,
+          detail: `${normalizedCustomQuery} is in this month’s model basket at ${(customTradeRow.targetWeight * 100).toFixed(2)}%. You have ${formatShareCount(customHeldQuantity)}; eligible target quantity is ${formatShareCount(customTradeRow.targetQuantity)}. Personal action: ${customTradeRow.action.toLowerCase()}${customTradeRow.tradeValue > 0 ? ` around ${formatCurrency(customTradeRow.tradeValue)}` : ""}.`,
         }
     : mode === "rebalance" && customTarget
       ? {
@@ -448,21 +426,18 @@ export function TradePlanPage() {
         ? "Review action"
         : "Watchlist";
 
-  const holdingCards = useMemo(() => holdings.map((holding) => {
-    const latestPrice = getLatestPrice(holding.symbol);
-    const planRow = preview.rows.find((row) => row.symbol === holding.symbol);
-    const stock = stocks.find((item) => item.symbol === holding.symbol);
-    const avgPrice = holding.avgPrice || 0;
-    const invested = avgPrice > 0 ? holding.quantity * avgPrice : 0;
-    const currentValue = holding.quantity * latestPrice;
-    const pnl = invested > 0 ? currentValue - invested : 0;
-    const pnlPct = invested > 0 ? pnl / invested : 0;
-    return { ...holding, latestPrice, avgPrice, invested, currentValue, pnl, pnlPct, planRow, stock };
-  }), [holdings, preview.rows, stocks]);
-  const holdingsMarketValue = holdingCards.reduce((sum, holding) => sum + holding.currentValue, 0);
-  const holdingsInvestedValue = holdingCards.reduce((sum, holding) => sum + holding.invested, 0);
-  const holdingsPnl = holdingsMarketValue - holdingsInvestedValue;
-  const holdingsPnlPct = holdingsInvestedValue > 0 ? holdingsPnl / holdingsInvestedValue : 0;
+  const holdingCards = preview.intelligence.rows.filter(r=>r.quantity>0).map(row => {
+    const invested = row.avgPrice === null ? null : row.avgPrice * row.quantity;
+    return {...row, invested, currentValue:row.observedValue, pnl:row.pnl,
+      pnlPct:row.pnl!==null && invested ? row.pnl/invested : null,
+      planRow:preview.rows.find(r=>r.symbol===row.symbol),stock:stocks.find(r=>r.symbol===row.symbol)};
+  });
+  const holdingsPricesComplete = preview.intelligence.total !== null;
+  const holdingsMarketValue = holdingsPricesComplete ? preview.intelligence.knownSubtotal : null;
+  const holdingsInvestedValue = holdingCards.reduce((sum,r)=>sum+(r.invested??0),0);
+  const holdingsPnl = holdingsPricesComplete && holdingCards.every(r=>r.pnl!==null)
+    ? holdingCards.reduce((sum,r)=>sum+(r.pnl??0),0) : null;
+  const holdingsPnlPct = holdingsPnl !== null && holdingsInvestedValue > 0 ? holdingsPnl / holdingsInvestedValue : null;
   const modeledHoldingCount = holdingCards.filter((holding) => holding.planRow && holding.planRow.targetWeight > 0).length;
 
   const cashPlanRows = useMemo(() => cashPlan.rows.map((row) => ({
@@ -480,15 +455,17 @@ export function TradePlanPage() {
       return row.action === filter;
     })
     .sort((a, b) => {
-      const order = { BUY: 0, ADD: 1, REDUCE: 2, SELL: 3, PAUSED: 4, IGNORED: 5, HOLD: 6 };
+      const order = { BUY: 0, ADD: 1, REDUCE: 2, SELL: 3, PAUSED: 4, WITHHELD: 5, HOLD: 6 };
       return (order[a.action] ?? 9) - (order[b.action] ?? 9) || b.tradeValue - a.tradeValue;
     })
     .map((row) => ({
       stock: <span className="font-semibold text-slate-900">{row.symbol}</span>,
       current: `${row.currentQuantity} shares`,
-      target: `${row.targetQuantity} shares`,
+      target: formatShareCount(row.targetQuantity),
+      proposed: row.proposedQuantity ?? "Unavailable",
+      feasible: row.action==="WITHHELD" ? "Unavailable" : row.finalTradeQuantity,
       action:
-        row.action === "PAUSED" || row.action === "IGNORED" ? (
+        row.action === "PAUSED" || row.action === "WITHHELD" ? (
           <Badge color={row.action === "PAUSED" ? "amber" : "slate"}>{row.action}</Badge>
         ) : (
           <SignalBadge signal={row.action} />
@@ -497,64 +474,37 @@ export function TradePlanPage() {
       reason: row.reason,
     })) : [], [filter, hasHoldings, preview.rows]);
 
-  const handleSave = async (addFreshBuysToHoldings = false) => {
-    setSaveMessage("");
-    try {
-      const freshBuyHoldings = cashPlan.rows.map((row) => ({
-        symbol: row.symbol,
-        quantity: row.quantity,
-        avgPrice: Number(row.latestPrice.toFixed(2)),
-      }));
-      const shouldAddFreshBuys = mode === "fresh" && addFreshBuysToHoldings && freshBuyHoldings.length > 0;
-      const holdingsToSave = shouldAddFreshBuys ? freshBuyHoldings : holdings;
-      const cashToSave = shouldAddFreshBuys ? cashPlan.cashLeft : planCash;
-      const holdingsTextToSave = holdingsToText(holdingsToSave);
-      const cashTextToSave = String(Number(cashToSave.toFixed(2)));
-
-      await Promise.all([userData.saveHoldings(holdingsToSave as PersistedHolding[]), userData.saveCash(cashToSave)]);
-      const snapshot = getDecisionSnapshot();
-      const planItems = mode === "fresh"
-        ? cashPlan.rows.map((row) => ({
-            symbol: row.symbol,
-            currentQuantity: 0,
-            targetQuantity: row.quantity,
-            executableQuantity: row.quantity,
-            action: "BUY",
-            reason: row.reason,
-          }))
-        : preview.rows.map((row) => ({
-            symbol: row.symbol,
-            currentQuantity: row.currentQuantity,
-            targetQuantity: row.targetQuantity,
-            executableQuantity: row.finalTradeQuantity,
-            action: row.action,
-            reason: row.reason,
-          }));
-      await userData.saveTradePlan({
-        generatedAt: new Date().toISOString(),
-        action: snapshot.decision?.decision || "RETAIN",
-        status: "draft",
-        signalDate: `${snapshot.latestMonth || new Date().toISOString().slice(0, 7)}-01`,
-        items: planItems,
-      });
-      if (user?.id && pendingFreshMoney > 0) markFreshMoneyIncluded(user.id);
-      setHoldingsText(holdingsTextToSave);
-      setCashText(cashTextToSave);
-      setAdditionalCashText("0");
-      setSavedInput({ holdings: holdingsTextToSave, cash: cashTextToSave });
-      if (shouldAddFreshBuys) {
-        setHoldingEntryMode("manual");
-      }
-      setSaveMessage(shouldAddFreshBuys
-        ? "Your plan was saved and the suggested buys were added to your holdings. This does not create a new sell instruction; review holdings later only when you want a rebalance check."
-        : mode === "fresh"
-          ? "Your investment amount and draft plan were saved to your account."
-          : additionalCash > 0
-            ? "Your holdings, added money, cash, and draft plan were saved to your account."
-            : "Your holdings, cash, and draft plan were saved to your account.");
-    } catch (error) {
-      setSaveMessage(error instanceof Error ? error.message : "Could not save your plan. Please try again.");
+  const handleSave = async () => {
+    const input = importHoldings(holdingsText);
+    if (dataLoading || loadError || invalidDraft || input.rejected.length) {
+      setSaveMessage("Valid loaded portfolio data is required before saving."); return;
     }
+    try {
+      const version = await userData.savePortfolio(input.holdings, planCash, portfolioVersion);
+      setPortfolioVersion(version);
+      const text = holdingsToText(input.holdings), savedCash = String(Number(planCash.toFixed(2)));
+      setHoldingsText(text); setCashText(savedCash); setAdditionalCashText("0");
+      setSavedInput({holdings:text,cash:savedCash});
+      if (user?.id && pendingFreshMoney > 0) markFreshMoneyIncluded(user.id);
+      setSaveMessage("Recorded holdings and settled cash saved. No proposed trades were recorded as fills.");
+    } catch (error) {
+      setSaveMessage(error instanceof Error ? error.message : "Could not save the portfolio.");
+    }
+  };
+
+  const currentAssessment = () => buildTradePlan(holdings, invalidDraft ? NaN : planCash, minimumTradeValue, preference, portfolioVersion);
+  const handleSaveProposal = async () => {
+    if (dataLoading || loadError || planEdited || !preview.intelligence.proposalEligible || !executableRows.length) return;
+    try {
+      const latest = currentAssessment();
+      if (!latest.intelligence.proposalEligible) { setSaveMessage("Proposal eligibility expired. Reassess the portfolio."); return; }
+      const p = latest.intelligence.provenance;
+      const body = JSON.stringify([p.snapshotId,p.modelRunId,p.portfolioVersion,latest.rows.filter(r=>r.finalTradeQuantity!==0)]);
+      const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(body));
+      const key = Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("");
+      await userData.saveTradePlan(latest.intelligence,key);
+      setSaveMessage("Proposal saved with its exact snapshot and portfolio version.");
+    } catch (error) { setSaveMessage(error instanceof Error ? error.message : "Proposal save failed."); }
   };
 
   const handleGenerateRecommendation = () => {
@@ -566,7 +516,7 @@ export function TradePlanPage() {
 
   const updateManualRow = (index: number, patch: Partial<UserHolding>) => {
     const next = manualRows.map((row, rowIndex) =>
-      rowIndex === index ? { ...row, ...patch } : row
+      rowIndex === index ? { ...row, ...patch, isin: patch.symbol && patch.symbol !== row.symbol ? undefined : row.isin } : row
     );
     setHoldingsText(holdingsToText(next));
   };
@@ -575,67 +525,39 @@ export function TradePlanPage() {
     setHoldingsText(holdingsToText([...manualRows, { symbol: "", quantity: 0, avgPrice: undefined }]));
   };
 
-  const loadBulkHoldings = () => {
-    const pasted = parseHoldingsText(bulkEntryText);
-    if (pasted.length === 0) return;
-    setHoldingsText(holdingsToText(pasted));
+  const acceptImport = (result: ReturnType<typeof importHoldings>) => {
+    if (!result.holdings.length) { setSaveMessage("No valid holdings were imported."); return false; }
+    if (result.rejected.length && !window.confirm(
+      `Import only the valid rows? Rejected rows: ${result.rejected.map(r=>`${r.row} (${r.reason})`).join(", ")}`
+    )) return false;
+    setHoldingsText(holdingsToText(result.holdings));
+    return true;
   };
-
-  const removeManualRow = async (index: number) => {
-    const removed = manualRows[index];
-    const next = manualRows.filter((_, rowIndex) => rowIndex !== index);
-    const nextText = holdingsToText(next);
-    const saleProceeds = getHoldingCashValue(removed);
-    const nextCash = (Number(cashText) || 0) + saleProceeds.value;
-    const nextCashText = String(Number(nextCash.toFixed(2)));
-    setHoldingsText(nextText);
-    setCashText(nextCashText);
-    setSaveMessage("");
-
-    const nextIssues = getHoldingInputIssues(nextText);
-    if (nextIssues.length > 0) {
-      setSaveMessage("Holding row removed locally and cash was updated. Fix the remaining holding details, then save your plan.");
-      return;
-    }
-
-    try {
-      const nextHoldings = parseHoldingsText(nextText);
-      await Promise.all([
-        userData.saveHoldings(nextHoldings as PersistedHolding[]),
-        userData.saveCash(nextCash),
-      ]);
-      setSavedInput({ holdings: nextText, cash: nextCashText });
-      const proceedsMessage = saleProceeds.value > 0
-        ? ` and ${formatCurrency(saleProceeds.value)} was added to free cash${saleProceeds.source === "average" ? " using its average price" : ""}`
-        : "";
-      setSaveMessage(
-        removed?.symbol
-          ? `${removed.symbol} was removed from your saved holdings${proceedsMessage}.`
-          : "Holding row removed from your saved holdings."
-      );
-    } catch (error) {
-      setSaveMessage(error instanceof Error ? error.message : "Removed locally, but could not update saved holdings and cash.");
-    }
+  const loadBulkHoldings = () => { acceptImport(importHoldings(bulkEntryText)); };
+  const removeManualRow = (index: number) => {
+    setHoldingsText(holdingsToText(manualRows.filter((_,i)=>i!==index)));
+    setSaveMessage("Removed from the local draft. Settled cash is unchanged. Save the portfolio to apply.");
   };
-
   const handleReset = async () => {
+    if (dataLoading || loadError) return;
     try {
-      await Promise.all([userData.saveHoldings([]), userData.saveCash(0)]);
-      setHoldingsText("");
-      setBulkEntryText("");
-      setCashText("0");
-      setAdditionalCashText("0");
-      setSavedInput({ holdings: "", cash: "0" });
+      setPortfolioVersion(await userData.savePortfolio([],0,portfolioVersion));
+      setHoldingsText(""); setBulkEntryText(""); setCashText("0"); setAdditionalCashText("0");
+      setSavedInput({holdings:"",cash:"0"});
       setSaveMessage("Saved portfolio cleared.");
     } catch (error) { setSaveMessage(error instanceof Error ? error.message : "Could not clear saved portfolio."); }
   };
 
   const handleExport = () => {
-    downloadTextFile("personalized_trade_plan.csv", tradePlanToCsv(preview.rows));
+    const latest=currentAssessment();
+    const eligibleRows=latest.rows.filter(r=>r.finalTradeQuantity!==0);
+    if (latest.intelligence.proposalEligible && eligibleRows.length) downloadTextFile("personalized_trade_plan.csv", tradePlanToCsv(eligibleRows));
   };
 
   const handleCopy = async () => {
-    const text = executableRows
+    const latest=currentAssessment();
+    if (!latest.intelligence.proposalEligible) return;
+    const text = latest.rows.filter(r=>r.finalTradeQuantity!==0)
       .map((row) =>
         row.finalTradeQuantity > 0
           ? `${row.symbol}: BUY ${row.finalTradeQuantity} shares`
@@ -649,14 +571,10 @@ export function TradePlanPage() {
     if (!file) return;
     try {
       const text = await file.text();
-      const imported = parseHoldingsCsv(text);
-      if (imported.length === 0) {
-        setSaveMessage("No valid holdings were found in that CSV. Check that it includes stock symbols and quantities.");
-        return;
-      }
-      setHoldingsText(holdingsToText(imported));
+      const imported = importHoldings(text,true);
+      if (!acceptImport(imported)) return;
       setMode("rebalance");
-      setSaveMessage(`${imported.length} holdings imported from ${file.name}. Review them, then click Save My Plan to save.`);
+      setSaveMessage(`${imported.holdings.length} holdings imported. Review and save separately.`);
     } catch (error) {
       setSaveMessage(error instanceof Error ? error.message : "Could not import that CSV. Please try another file.");
     }
@@ -665,17 +583,23 @@ export function TradePlanPage() {
   const modeSteps = mode === "fresh"
     ? [
         { label: "Enter capital", value: cash > 0 ? formatCurrency(cash) : "Waiting for amount" },
-        { label: "AI reads monthly basket", value: snapshot.latestMonth },
+        { label: "Verify target evidence", value: snapshot.latestMonth },
         { label: "Output", value: `${cashPlan.rows.length} buy idea${cashPlan.rows.length === 1 ? "" : "s"}` },
       ]
     : [
         { label: "Import or enter holdings", value: hasHoldings ? `${holdings.length} stock${holdings.length === 1 ? "" : "s"}` : "Waiting for holdings" },
-        { label: "AI compares with model", value: snapshot.latestMonth },
+        { label: "Assess portfolio", value: snapshot.latestMonth },
         { label: "Output", value: executableRows.length > 0 ? `${executableRows.length} trade${executableRows.length === 1 ? "" : "s"}` : "No trades now" },
       ];
 
   return (
     <div className="space-y-6">
+      <Card title="Personal proposal eligibility" subtitle={preview.intelligence.proposalEligible ? "Verified inputs available" : "WITHHELD · independently supported observations remain available"}>
+        <p className="text-sm">{preview.intelligence.reasons.join(" · ") || "Portfolio and target constraints checked."}</p>
+        <p className="mt-2 text-xs">Costs are illustrative. Estimated buy costs {formatCurrency(preview.intelligence.costs.buyCost)} · sell costs {formatCurrency(preview.intelligence.costs.sellCost)} · unsettled sale proceeds {formatCurrency(preview.intelligence.costs.unsettledNetSale)}.</p>
+        <p className="text-xs">Snapshot {preview.intelligence.provenance.snapshotId ?? "unavailable"} · portfolio version {portfolioVersion ?? "unavailable"}.</p>
+        <button type="button" onClick={handleSaveProposal} disabled={planEdited || !preview.intelligence.proposalEligible || !executableRows.length} className="mt-2 rounded border px-3 py-2 text-sm disabled:opacity-50">Save eligible proposal</button>
+      </Card>
       <div>
         <h2 className="text-xl font-bold text-slate-900">My Plan</h2>
         <p className="mt-1 text-sm text-slate-500">Turn fresh cash or existing holdings into a monthly positional trade plan.</p>
@@ -859,7 +783,7 @@ export function TradePlanPage() {
                   <Upload className="mx-auto h-6 w-6 text-blue-700" />
                   <p className="mt-2 text-sm font-bold text-slate-950">Import your broker holdings CSV</p>
                   <p className="mx-auto mt-1 max-w-md text-xs leading-5 text-slate-600">
-                    Works with exports that contain symbol, quantity, and optionally average price. Nothing is traded from this upload.
+                    Accepts symbol, whole-share quantity, and optional average price and ISIN. Import updates the draft only.
                   </p>
                   <label className="mt-4 inline-flex cursor-pointer rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
                     Choose CSV file
@@ -901,12 +825,12 @@ export function TradePlanPage() {
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-white p-3">
                       <p className="text-xs font-semibold text-slate-500"><TermTooltip term="unrealized pnl">Unrealized P&L</TermTooltip></p>
-                      <p className={`mt-1 text-lg font-bold ${holdingsPnl >= 0 ? "text-emerald-700" : "text-red-700"}`}>
-                        {holdingsPnl >= 0 ? "+" : ""}{formatCurrency(holdingsPnl)}
+                      <p className={`mt-1 text-lg font-bold ${(holdingsPnl ?? 0) >= 0 ? "text-emerald-700" : "text-red-700"}`}>
+                        {holdingsPnl !== null && holdingsPnl >= 0 ? "+" : ""}{formatCurrency(holdingsPnl)}
                       </p>
                       {holdingsInvestedValue > 0 && (
-                        <p className={`mt-0.5 text-xs font-semibold ${holdingsPnl >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                          {(holdingsPnlPct * 100).toFixed(1)}%
+                        <p className={`mt-0.5 text-xs font-semibold ${(holdingsPnl ?? 0) >= 0 ? "text-emerald-600" : "text-red-600"}`}>
+                          {holdingsPnlPct === null ? "Unavailable" : `${(holdingsPnlPct * 100).toFixed(1)}%`}
                         </p>
                       )}
                     </div>
@@ -928,13 +852,13 @@ export function TradePlanPage() {
                             <p className="text-xs text-slate-500">
                               {holding.stock?.name || "Company name unavailable"} · {holding.stock?.sector || holding.planRow?.sector || "Sector unavailable"}
                             </p>
-                            <p className="mt-1 text-xs text-slate-500">{holding.quantity} shares @ {holding.avgPrice > 0 ? formatCurrency(holding.avgPrice) : "avg price missing"}</p>
+                            <p className="mt-1 text-xs text-slate-500">{holding.quantity} shares @ {holding.avgPrice !== null ? formatCurrency(holding.avgPrice) : "avg price missing"}</p>
                           </div>
                           <div className="min-w-[110px] text-right">
                             <p className="text-sm font-bold text-slate-950">{formatCurrency(holding.currentValue)}</p>
-                            {holding.invested > 0 && (
-                              <p className={`text-xs font-semibold ${holding.pnl >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                                {holding.pnl >= 0 ? "+" : ""}{formatCurrency(holding.pnl)} ({(holding.pnlPct * 100).toFixed(1)}%)
+                            {holding.invested !== null && (
+                              <p className={`text-xs font-semibold ${(holding.pnl??0) >= 0 ? "text-emerald-600" : "text-red-600"}`}>
+                                {holding.pnl === null || holding.pnlPct === null ? "Unavailable" : `${(holding.pnl??0) >= 0 ? "+" : ""}${formatCurrency(holding.pnl)} (${(holding.pnlPct * 100).toFixed(1)}%)`}
                               </p>
                             )}
                             <div className="mt-2">
@@ -1029,7 +953,7 @@ export function TradePlanPage() {
 
               <button
                 onClick={() => handleSave()}
-                disabled={holdingIssues.length > 0}
+                disabled={invalidDraft || dataLoading || Boolean(loadError) || portfolioVersion===null}
                 className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 Save My Plan
@@ -1139,20 +1063,20 @@ export function TradePlanPage() {
                       className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <FileText className="h-4 w-4" />
-                      Save draft only
+                      Save recorded portfolio
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleSave(true)}
-                      disabled={cashPlan.rows.length === 0}
+                      onClick={handleSaveProposal}
+                      disabled={!preview.intelligence.proposalEligible || planEdited || executableRows.length === 0}
                       className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                     >
                       <Wallet className="h-4 w-4" />
-                      I bought these, add to holdings
+                      Save eligible proposal
                     </button>
                   </div>
                   <p className="mt-2 text-xs leading-5 text-slate-500">
-                    Use the holdings option only after you have actually bought the shown quantities; it records the filled shares and leftover cash. It does not mean the app is asking you to sell those same stocks now.
+                    Saving a proposal leaves recorded holdings and settled cash unchanged.
                   </p>
                 </div>
                 {cashPlan.rows.length > 0 && (
@@ -1229,7 +1153,7 @@ export function TradePlanPage() {
                           {selectedCustomStock && <p className="mt-2 text-xs text-slate-500">{selectedCustomStock.name} · {selectedCustomStock.sector || "Sector unavailable"}</p>}
                           {customReasoningRows.length > 0 && (
                             <div className="mt-4 rounded-lg border border-white/70 bg-white/70 p-3">
-                              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">AI reasoning</p>
+                              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Decision evidence</p>
                               <ul className="mt-2 space-y-1 text-xs leading-5 text-slate-600">
                                 {customReasoningRows.map((reason) => (
                                   <li key={reason}>- {reason}</li>
@@ -1252,7 +1176,7 @@ export function TradePlanPage() {
               <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <p className="text-xs text-slate-500">Portfolio value</p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">{formatCurrency(preview.portfolioValue)}</p>
+                  <p className="mt-1 text-lg font-bold text-slate-900">{formatCurrency(holdingsPricesComplete ? preview.portfolioValue : null)}</p>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <p className="text-xs text-slate-500">Executable trades</p>
@@ -1261,7 +1185,7 @@ export function TradePlanPage() {
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <p className="text-xs text-slate-500">Paused / ignored</p>
                   <p className="mt-1 text-lg font-bold text-slate-900">
-                    {preview.rows.filter((row) => ["PAUSED", "IGNORED"].includes(row.action)).length}
+                    {preview.rows.filter((row) => ["PAUSED", "WITHHELD"].includes(row.action)).length}
                   </p>
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1328,7 +1252,7 @@ export function TradePlanPage() {
                           {selectedCustomStock && <p className="mt-2 text-xs text-slate-500">{selectedCustomStock.name} · {selectedCustomStock.sector || "Sector unavailable"}</p>}
                           {customReasoningRows.length > 0 && (
                             <div className="mt-4 rounded-lg border border-white/70 bg-white/70 p-3">
-                              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">AI reasoning</p>
+                              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Decision evidence</p>
                               <ul className="mt-2 space-y-1 text-xs leading-5 text-slate-600">
                                 {customReasoningRows.map((reason) => (
                                   <li key={reason}>- {reason}</li>
@@ -1407,7 +1331,7 @@ export function TradePlanPage() {
                 subtitle={hasHoldings ? "Actionable now means final trade quantity is non-zero. Use All only for audit detail." : "Waiting for your holdings"}
                 action={
                   <select value={filter} onChange={(event) => setFilter(event.target.value)} className="rounded-md border border-slate-300 px-2 py-1 text-xs">
-                    {["ACTIONS", "ALL", "BUY", "ADD", "SELL", "REDUCE", "PAUSED", "IGNORED", "HOLD"].map((item) => <option key={item} value={item}>{item === "ACTIONS" ? "ACTIONABLE NOW" : item}</option>)}
+                    {["ACTIONS", "ALL", "BUY", "ADD", "SELL", "REDUCE", "PAUSED", "WITHHELD", "HOLD"].map((item) => <option key={item} value={item}>{item === "ACTIONS" ? "ACTIONABLE NOW" : item}</option>)}
                   </select>
                 }
               >
@@ -1424,6 +1348,8 @@ export function TradePlanPage() {
                   columns={[
                     { key: "stock", label: "Stock" },
                     { key: "current", label: "Current", align: "right" },
+                    { key: "proposed", label: "Proposed change", align: "right" },
+                    { key: "feasible", label: "Feasible change", align: "right" },
                     { key: "target", label: "Target", align: "right" },
                     { key: "action", label: "Action", align: "center" },
                     { key: "amount", label: "Amount", align: "right" },
@@ -1433,10 +1359,10 @@ export function TradePlanPage() {
                   emptyMessage={filter === "ACTIONS" ? "No actionable trades for the current model gate." : "No records are available for this filter."}
                 />
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  <button onClick={handleExport} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <button onClick={handleExport} disabled={!preview.intelligence.proposalEligible || !executableRows.length} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                     Export CSV
                   </button>
-                  <button onClick={handleCopy} className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <button onClick={handleCopy} disabled={!preview.intelligence.proposalEligible || !executableRows.length} className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                     Copy Trades <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>

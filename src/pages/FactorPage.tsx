@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Card, StatCard, Table } from "@/components/UI";
 import { LineChart, BarChart, Heatmap } from "@/components/Charts";
 import {
@@ -5,6 +6,7 @@ import {
   getFactorReturns,
   getLatestDiagnostics,
   getFactorDiagnostics,
+  loadFactorBasketHistory,
   formatPercent,
   formatNumber,
 } from "@/lib/data";
@@ -22,6 +24,12 @@ const FACTOR_RETURN_KEYS: FactorReturnMetric[] = [
 ];
 
 export function FactorPage() {
+  const [basketStatus,setBasketStatus]=useState<"loading"|"ready"|"failed">("loading");
+  useEffect(()=>{
+    let active=true;
+    loadFactorBasketHistory().then(()=>{if(active)setBasketStatus("ready");}).catch(()=>{if(active)setBasketStatus("failed");});
+    return ()=>{active=false;};
+  },[]);
   const factorReturns = getFactorReturns();
   const latestDiag = getLatestDiagnostics();
   const allDiag = getFactorDiagnostics();
@@ -86,7 +94,7 @@ export function FactorPage() {
         </p>
       </div>
 
-      {/* Top Stocks by Factor */}
+      {basketStatus!=="ready"&&<p role="status" className="text-sm text-slate-600">{basketStatus==="loading"?"Loading factor basket history…":"Factor basket history could not be verified. Reopen this section to retry."}</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {FACTORS.map((factor) => {
           const topStocks = getTopStocksByFactor(factor);

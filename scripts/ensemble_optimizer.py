@@ -1,35 +1,12 @@
-"""Bayesian-tuned weighted ensemble for the factor allocation layer.
-
-The dashboard already has a walk-forward GMM regime model. This companion
-module does not replace it. It evaluates a small family of allocation signals
-against historical factor returns, then uses a Bayesian-style surrogate search
-to choose both:
-
-* the weights assigned to each model family, and
-* the optimiser hyperparameters used by the allocation agent.
-
-The output is intentionally a plain JSON artifact so the frontend can explain
-the method without rerunning the research code in the browser.
-"""
-
+"""Chronological selection for the existing factor allocation ensemble."""
 from __future__ import annotations
 
-import datetime as _dt
-import json
 import math
-import os
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-try:  # scikit-learn is already used by the research pipeline.
-    from sklearn.gaussian_process import GaussianProcessRegressor
-    from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
-except Exception:  # pragma: no cover - fallback path for minimal environments
-    GaussianProcessRegressor = None
-    ConstantKernel = Matern = WhiteKernel = None
-
+from chronology import available_by
 
 FACTOR_KEYS = ("momentum", "value", "quality", "low_volatility")
 FACTOR_LABELS = ("Momentum", "Value", "Quality", "Low Volatility")
@@ -57,52 +34,6 @@ def news_stress_score(news: dict[str, Any] | None) -> float:
     confidence = max(0.0, min(1.0, _float(news.get("news_confidence"), 0.0)))
     raw = 0.45 * negative + 0.35 * min(1.0, events / 50.0) + 0.20 * max(0.0, -sentiment)
     return round(max(0.0, min(1.0, raw * max(confidence, 0.35))), 4)
-
-
-def _make_lookups(
-    diagnostics: list[dict[str, Any]],
-    regimes: list[dict[str, Any]],
-    news_features: list[dict[str, Any]] | None,
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    return (
-        {_month(d): d for d in diagnostics},
-        {_month(r): r for r in regimes},
-        {_month(n): n for n in (news_features or [])},
-    )
-
-
-def _candidate_weights(rng: np.random.Generator, count: int = 36) -> list[dict[str, float]]:
-    anchors = [
-        (0.35, 0.30, 0.20, 0.15),
-        (0.25, 0.25, 0.25, 0.25),
-        (0.45, 0.20, 0.20, 0.15),
-        (0.20, 0.35, 0.25, 0.20),
-        (0.25, 0.20, 0.35, 0.20),
-        (0.20, 0.20, 0.20, 0.40),
-    ]
-    out = [dict(zip(MODEL_KEYS, w)) for w in anchors]
-    for _ in range(max(0, count - len(out))):
-        raw = rng.dirichlet(np.array([2.2, 1.8, 1.7, 1.6]))
-        out.append(dict(zip(MODEL_KEYS, [round(float(x), 4) for x in raw])))
-    return out
-
-
-def _param_candidates(rng: np.random.Generator) -> list[dict[str, Any]]:
-    base = []
-    for er_window in (18, 24, 36):
-        for er_halflife in (6.0, 12.0, 18.0):
-            for turnover_penalty in (0.01, 0.02, 0.04):
-                base.append(
-                    {
-                        "er_window": er_window,
-                        "er_halflife": er_halflife,
-                        "turnover_penalty": turnover_penalty,
-                        "concentration_penalty": float(rng.choice([0.03, 0.05, 0.08])),
-                        "news_multiplier": float(rng.choice([0.75, 1.0, 1.25, 1.5])),
-                    }
-                )
-    rng.shuffle(base)
-    return base
 
 
 def _regime_tilt(
@@ -159,18 +90,6 @@ def adjusted_expected_returns(
     return er
 
 
-def _covariance(diag: dict[str, Any] | None) -> np.ndarray:
-    if diag and diag.get("covariance_matrix"):
-        cm = diag["covariance_matrix"]
-        try:
-            cand = np.array([[cm[fi][fj] for fj in FACTOR_KEYS] for fi in FACTOR_KEYS], dtype=float)
-            if np.all(np.isfinite(cand)):
-                return cand
-        except (KeyError, TypeError, ValueError):
-            pass
-    return np.eye(4) * (0.04**2)
-
-
 def _select_weights(
     er: np.ndarray,
     cov: np.ndarray,
@@ -178,7 +97,7 @@ def _select_weights(
     redundancy: float,
     turnover_penalty: float,
     concentration_penalty: float,
-) -> np.ndarray:
+) -> tuple[np.ndarray, float]:
     best_w = np.array([0.25, 0.25, 0.25, 0.25])
     best_util = -1e9
     for w0 in np.arange(0, 0.55, 0.05):
@@ -203,7 +122,7 @@ def _select_weights(
                 if util > best_util:
                     best_util = util
                     best_w = wn.copy()
-    return best_w / best_w.sum()
+    return best_w / best_w.sum(), best_util
 
 
 def _trailing_er(history: list[dict[str, Any]], halflife: float) -> np.ndarray:
@@ -218,263 +137,105 @@ def _trailing_er(history: list[dict[str, Any]], halflife: float) -> np.ndarray:
     )
 
 
-def _evaluate_candidate(
-    candidate: dict[str, Any],
-    factor_returns: list[dict[str, Any]],
-    diag_lookup: dict[str, dict[str, Any]],
-    regime_lookup: dict[str, dict[str, Any]],
-    news_lookup: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
-    er_window = int(candidate["er_window"])
-    halflife = float(candidate["er_halflife"])
-    turnover_penalty = float(candidate["turnover_penalty"])
-    concentration_penalty = float(candidate["concentration_penalty"])
-    news_multiplier = float(candidate["news_multiplier"])
-    model_weights = candidate["model_weights"]
 
-    prev = np.array([0.25, 0.25, 0.25, 0.25])
-    realised_returns: list[float] = []
-    turnovers: list[float] = []
-    concentrations: list[float] = []
-    monthly_weights: list[np.ndarray] = []
+MIN_TRAIN = 12
+MIN_VALIDATION = 12
+FALLBACK = {
+    "er_window": 24, "er_halflife": 12, "turnover_penalty": 0.02,
+    "concentration_penalty": 0.05, "news_multiplier": 1.0,
+    "model_weights": dict(zip(MODEL_KEYS, (0.35, 0.30, 0.20, 0.15))),
+}
+CANDIDATES = (
+    FALLBACK,
+    {**FALLBACK, "er_window": 36, "er_halflife": 6},
+    {**FALLBACK, "turnover_penalty": 0.04, "concentration_penalty": 0.03},
+    {**FALLBACK, "model_weights": dict(zip(MODEL_KEYS, (1.0, 0.0, 0.0, 0.0)))},
+)
+MODEL_DEFINITIONS = {
+    "gmm_regime": "Fitted GMM classification with deterministic economic tilts.",
+    "hmm_persistence": "Transition persistence heuristic. No HMM is fitted.",
+    "jump_risk": "Transition and news stress heuristic. No jump model is fitted.",
+    "bayesian_recent": "Bounded recent-return heuristic. No Bayesian model is fitted.",
+}
 
-    for idx, fr in enumerate(factor_returns):
-        history = factor_returns[max(0, idx - er_window) : idx]
-        if len(history) < 12:
+
+def eligible_history(outcomes, cutoff, month):
+    return [row for key, row in sorted(outcomes.items()) if key < month
+            and available_by(row.get("outcome_available_at"), cutoff)
+            and all(math.isfinite(_float(row.get(k + "_return"), float("nan"))) for k in FACTOR_KEYS)]
+
+
+def eligible_regime(signal):
+    return signal if signal.get("input_scope") == "verified_point_in_time" else {"regime_label": "Unscored",
+                                                                                 "regime_confidence": 0,
+                                                                                 "transition_risk": 0}
+
+
+def review_allocation(candidate, weights, er, covariance, utility, previous, signal):
+    if signal.get("decision_status") != "finalized" or utility is None:
+        return "RETAIN", None
+    prior_risk = math.sqrt(max(1e-12, float(previous @ covariance @ previous)))
+    prior_utility = float(previous @ er) / prior_risk - candidate["concentration_penalty"] * 0.25 * float(previous @ previous)
+    improvement = utility - prior_utility
+    turnover = float(abs(weights - previous).sum())
+    if improvement > 0.02 and turnover > 0.15:
+        return "REBALANCE", improvement
+    if (signal.get("input_scope") == "verified_point_in_time" and (signal.get("transition_risk") or 0) > 0.6
+            and signal["regime_label"] in {"Bear / Stress", "High Volatility / Risk-Off", "Sideways / Neutral"}):
+        return "DEFENSIVE", improvement
+    return "RETAIN", improvement
+
+
+def allocate(candidate, history, regime, news, previous):
+    window = history[-candidate["er_window"]:]
+    if len(window) < MIN_TRAIN:
+        return np.full(4, 0.25), None, None, None, len(window)
+    matrix = np.array([[row[k + "_return"] for k in FACTOR_KEYS] for row in window], dtype=float)
+    cov = np.cov(matrix.T) + np.eye(4) * 1e-8
+    er = adjusted_expected_returns(_trailing_er(window, candidate["er_halflife"]), regime,
+                                   news, candidate["model_weights"], candidate["news_multiplier"])
+    weights, utility = _select_weights(er, cov, previous, 0.0,
+                                       candidate["turnover_penalty"], candidate["concentration_penalty"])
+    return weights, er, cov, utility, len(window)
+
+
+def select_for_outer_decision(outcomes, signals, month, cutoff):
+    """Select once from an inner walk-forward validation window, then freeze.
+
+    The caller retains the first result for every subsequent outer decision.
+    Each inner decision estimates exclusively from outcomes it could know.
+    """
+    observable = eligible_history(outcomes, cutoff, month)
+    validation = []
+    for outcome in observable:
+        key = outcome["month"]
+        signal = signals.get(key, {})
+        if signal.get("decision_status") != "finalized":
             continue
-        month = _month(fr)
-        base_er = _trailing_er(history, halflife)
-        er = adjusted_expected_returns(
-            base_er,
-            regime_lookup.get(month, {}),
-            news_lookup.get(month, {}),
-            model_weights,
-            news_multiplier,
-        )
-        diag = diag_lookup.get(month, {})
-        redundancy = _float(diag.get("redundancy_score"), 0.0)
-        weights = _select_weights(
-            er,
-            _covariance(diag),
-            prev,
-            redundancy,
-            turnover_penalty,
-            concentration_penalty,
-        )
-        realised = np.array([_float(fr.get(k + "_return"), 0.0) for k in FACTOR_KEYS])
-        realised_returns.append(float(np.dot(weights, realised)))
-        turnovers.append(float(np.sum(np.abs(weights - prev))))
-        concentrations.append(float(np.sum(weights * weights)))
-        monthly_weights.append(weights)
-        prev = weights
-
-    if not realised_returns:
-        return {"score": -999.0, "sharpe": 0.0, "max_drawdown": 0.0, "hit_rate": 0.0}
-
-    rets = np.array(realised_returns, dtype=float)
-    avg = float(np.mean(rets))
-    vol = float(np.std(rets, ddof=1)) if len(rets) > 1 else 0.0
-    sharpe = avg / vol * math.sqrt(12.0) if vol > 1e-9 else 0.0
-    equity = np.cumprod(1.0 + rets)
-    peaks = np.maximum.accumulate(equity)
-    drawdowns = equity / np.maximum(peaks, 1e-9) - 1.0
-    max_drawdown = float(np.min(drawdowns))
-    hit_rate = float(np.mean(rets > 0))
-    avg_turnover = float(np.mean(turnovers))
-    avg_concentration = float(np.mean(concentrations))
-    score = sharpe - 0.75 * abs(max_drawdown) - 0.20 * avg_turnover - 0.10 * avg_concentration + 0.05 * hit_rate
-
+        history = eligible_history(outcomes, signal["information_cutoff"], key)
+        if len(history) >= MIN_TRAIN:
+            validation.append((outcome, signal, history))
+    if len(validation) < MIN_VALIDATION:
+        return None
+    validation = validation[-MIN_VALIDATION:]
+    scores = []
+    cost_per_side = 0.002
+    for candidate in CANDIDATES:
+        previous = np.full(4, 0.25)
+        returns = []
+        for outcome, signal, history in validation:
+            weights, er, cov, utility, _ = allocate(candidate, history, eligible_regime(signal), {}, previous)
+            decision, _ = review_allocation(candidate, weights, er, cov, utility, previous, signal)
+            if decision == "RETAIN":
+                weights = previous
+            realized = np.array([outcome[k + "_return"] for k in FACTOR_KEYS], dtype=float)
+            returns.append(float(weights @ realized - cost_per_side * abs(weights - previous).sum()))
+            previous = weights
+        sigma = float(np.std(returns, ddof=1))
+        scores.append(float(np.mean(returns)) / sigma if sigma > 1e-9 else -math.inf)
+    best = int(np.argmax(scores))
     return {
-        "score": round(score, 6),
-        "sharpe": round(sharpe, 6),
-        "max_drawdown": round(max_drawdown, 6),
-        "hit_rate": round(hit_rate, 6),
-        "avg_turnover": round(avg_turnover, 6),
-        "avg_concentration": round(avg_concentration, 6),
-        "sample_months": len(rets),
-        "cumulative_return": round(float(equity[-1] - 1.0), 6),
+        "candidate": CANDIDATES[best], "selected_at": cutoff,
+        "validation_months": [row[0]["month"] for row in validation],
+        "validation_score": scores[best] if math.isfinite(scores[best]) else None,
     }
-
-
-def _encode(candidate: dict[str, Any]) -> list[float]:
-    mw = candidate["model_weights"]
-    return [
-        float(candidate["er_window"]) / 36.0,
-        float(candidate["er_halflife"]) / 18.0,
-        float(candidate["turnover_penalty"]) / 0.04,
-        float(candidate["concentration_penalty"]) / 0.08,
-        float(candidate["news_multiplier"]) / 1.5,
-        *[float(mw[k]) for k in MODEL_KEYS],
-    ]
-
-
-def _candidate_key(candidate: dict[str, Any]) -> str:
-    mw = candidate["model_weights"]
-    return "|".join(
-        [
-            str(candidate["er_window"]),
-            str(candidate["er_halflife"]),
-            str(candidate["turnover_penalty"]),
-            str(candidate["concentration_penalty"]),
-            str(candidate["news_multiplier"]),
-            *[f"{mw[k]:.4f}" for k in MODEL_KEYS],
-        ]
-    )
-
-
-def _model_family_baselines(
-    factor_returns: list[dict[str, Any]],
-    diag_lookup: dict[str, dict[str, Any]],
-    regime_lookup: dict[str, dict[str, Any]],
-    news_lookup: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    rows = []
-    for key in MODEL_KEYS:
-        candidate = {
-            "er_window": 24,
-            "er_halflife": 12.0,
-            "turnover_penalty": 0.02,
-            "concentration_penalty": 0.05,
-            "news_multiplier": 1.0,
-            "model_weights": {k: (1.0 if k == key else 0.0) for k in MODEL_KEYS},
-        }
-        metrics = _evaluate_candidate(candidate, factor_returns, diag_lookup, regime_lookup, news_lookup)
-        rows.append({"model": key, **metrics})
-    return sorted(rows, key=lambda x: x["score"], reverse=True)
-
-
-def optimize_allocation_ensemble(
-    factor_returns: list[dict[str, Any]],
-    diagnostics: list[dict[str, Any]],
-    regimes: list[dict[str, Any]],
-    news_features: list[dict[str, Any]] | None = None,
-    seed: int = 42,
-) -> dict[str, Any]:
-    rng = np.random.default_rng(seed)
-    diag_lookup, regime_lookup, news_lookup = _make_lookups(diagnostics, regimes, news_features)
-    weight_candidates = _candidate_weights(rng)
-    param_candidates = _param_candidates(rng)
-
-    candidates: list[dict[str, Any]] = []
-    for params in param_candidates[:28]:
-        for weights in weight_candidates[:10]:
-            candidates.append({**params, "model_weights": weights})
-
-    evaluated: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-
-    def eval_one(candidate: dict[str, Any]) -> None:
-        key = _candidate_key(candidate)
-        if key in evaluated:
-            return
-        metrics = _evaluate_candidate(candidate, factor_returns, diag_lookup, regime_lookup, news_lookup)
-        evaluated[key] = (candidate, metrics)
-
-    for candidate in candidates[:40]:
-        eval_one(candidate)
-
-    if GaussianProcessRegressor is not None and len(evaluated) >= 8:
-        pool = []
-        for params in param_candidates:
-            for weights in _candidate_weights(rng, 20):
-                pool.append({**params, "model_weights": weights})
-        rng.shuffle(pool)
-        pool = pool[:220]
-
-        for _ in range(12):
-            xs = np.array([_encode(c) for c, _m in evaluated.values()], dtype=float)
-            ys = np.array([m["score"] for _c, m in evaluated.values()], dtype=float)
-            kernel = ConstantKernel(1.0, constant_value_bounds="fixed") * Matern(nu=2.5) + WhiteKernel(noise_level=1e-5)
-            gp = GaussianProcessRegressor(kernel=kernel, normalize_y=True, random_state=seed)
-            gp.fit(xs, ys)
-            unevaluated = [c for c in pool if _candidate_key(c) not in evaluated]
-            if not unevaluated:
-                break
-            px = np.array([_encode(c) for c in unevaluated], dtype=float)
-            mu, sigma = gp.predict(px, return_std=True)
-            pick = int(np.argmax(mu + 0.6 * sigma))
-            eval_one(unevaluated[pick])
-    else:
-        for candidate in candidates[40:76]:
-            eval_one(candidate)
-
-    ranked = sorted(evaluated.values(), key=lambda item: item[1]["score"], reverse=True)
-    best_candidate, best_metrics = ranked[0]
-    baselines = _model_family_baselines(factor_returns, diag_lookup, regime_lookup, news_lookup)
-    winner = baselines[0] if baselines else {}
-    latest_month = _month(factor_returns[-1]) if factor_returns else None
-
-    leaderboard = []
-    for rank, (candidate, metrics) in enumerate(ranked[:8], start=1):
-        leaderboard.append(
-            {
-                "rank": rank,
-                "score": metrics["score"],
-                "sharpe": metrics["sharpe"],
-                "max_drawdown": metrics["max_drawdown"],
-                "hit_rate": metrics["hit_rate"],
-                "er_window": candidate["er_window"],
-                "er_halflife": candidate["er_halflife"],
-                "turnover_penalty": candidate["turnover_penalty"],
-                "concentration_penalty": candidate["concentration_penalty"],
-                "news_multiplier": candidate["news_multiplier"],
-                "model_weights": candidate["model_weights"],
-            }
-        )
-
-    return {
-        "generated_at": _dt.datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
-        "method": "Bayesian-tuned weighted ensemble",
-        "selection_mode": "weighted_ensemble",
-        "latest_month": latest_month,
-        "candidate_count": len(evaluated),
-        "objective": {
-            "score": "walk-forward Sharpe minus drawdown, turnover, and concentration penalties plus a small hit-rate reward",
-            "why_weighted_ensemble": "Keeps more information than a winner-take-all model and adapts the contribution of each model family using out-of-sample walk-forward evidence.",
-        },
-        "selected_parameters": {
-            "er_window": best_candidate["er_window"],
-            "er_halflife": best_candidate["er_halflife"],
-            "turnover_penalty": best_candidate["turnover_penalty"],
-            "concentration_penalty": best_candidate["concentration_penalty"],
-            "news_multiplier": best_candidate["news_multiplier"],
-        },
-        "selected_model_weights": {
-            key: round(float(best_candidate["model_weights"][key]), 4)
-            for key in MODEL_KEYS
-        },
-        "selected_metrics": best_metrics,
-        "winner_baseline": winner,
-        "model_family_baselines": baselines,
-        "leaderboard": leaderboard,
-        "component_definitions": {
-            "gmm_regime": "Existing walk-forward GMM market-regime model.",
-            "hmm_persistence": "HMM-style state persistence signal that rewards stable regimes and reduces risk when transitions rise.",
-            "jump_risk": "Jump-risk signal that reacts to abrupt transition risk and news stress.",
-            "bayesian_recent": "Bayesian-style recent reliability sleeve that shrinks noisy factor forecasts toward zero.",
-        },
-    }
-
-
-def _load_json(data_dir: Path, name: str) -> Any:
-    with (data_dir / f"{name}.json").open(encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def main() -> int:
-    root = Path(__file__).resolve().parents[1]
-    data_dir = root / "public" / "data"
-    report = optimize_allocation_ensemble(
-        _load_json(data_dir, "factor_returns"),
-        _load_json(data_dir, "factor_diagnostics"),
-        _load_json(data_dir, "regime_predictions"),
-        _load_json(data_dir, "news_features") if (data_dir / "news_features.json").exists() else None,
-    )
-    out = data_dir / "ensemble_optimizer.json"
-    with out.open("w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
-    print(f"Wrote {os.path.relpath(out, root)}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

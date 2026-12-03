@@ -39,7 +39,7 @@ export function AdminPipelinePage() {
           <div className="space-y-3 text-sm">
             <div className="flex justify-between">
               <span className="text-slate-500">Status</span>
-              <Badge color={manifest?.data_freshness?.status === "current" ? "green" : "amber"}>
+              <Badge color={manifest?.data_freshness?.status === "fresh" ? "green" : "amber"}>
                 {manifest?.data_freshness?.status || "unknown"}
               </Badge>
             </div>

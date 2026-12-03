@@ -21,14 +21,11 @@ import regime_model
 import price_sanity
 import factor_engine
 from portfolio_construction import PortfolioConstraints, build_target_weights
-from stock_backtest import CostModel, stock_level_returns, summarize
-import performance_stats
-import risk_free
 import coverage_audit
-import news_history
+import chronology
+import market_observations
 import news_relevance
 import forward_outlook
-import selection_bias
 import experiment_manifest
 import data_freshness
 import ensemble_optimizer
@@ -38,11 +35,6 @@ import ensemble_optimizer
 # this range for liquid NSE large/mid caps. The scenario is reported on the
 # dashboard so the assumption is visible rather than buried.
 COST_BPS = 20.0
-
-#: Cost levels the book is re-run at, in basis points. A single assumption is a
-#: claim; a ladder is a sensitivity analysis, and it shows how much of the gross
-#: edge survives a pessimistic execution assumption.
-COST_SCENARIOS_BPS = (0.0, 10.0, 20.0, 50.0, 100.0)
 
 # Hard portfolio limits, applied to the FINAL weights and verified on every
 # rebalance. See portfolio_construction.py.
@@ -57,24 +49,27 @@ CONSTRAINTS = PortfolioConstraints(
 # ─── Paths ───
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
-INPUT_DB = PROJECT_DIR / "data_input" / "processed_financial_data.sqlite"
-OUTPUT_DB = PROJECT_DIR / "financial_intelligence_outputs.sqlite"
-JSON_DIR = PROJECT_DIR / "public" / "data"
-CSV_DIR = PROJECT_DIR / "output_csv"
+INPUT_DB = Path(os.environ.get("PIPELINE_INPUT_DB", PROJECT_DIR / "data_input" / "processed_financial_data.sqlite"))
+RUN_DIR = Path(os.environ.get("PIPELINE_OUTPUT_DIR", PROJECT_DIR))
+RUN_AS_OF = os.environ.get("PIPELINE_AS_OF") or datetime.datetime.now(chronology.IST).isoformat()
+if datetime.datetime.fromisoformat(RUN_AS_OF).utcoffset() is None:
+    raise ValueError("PIPELINE_AS_OF must include a timezone offset")
+OUTPUT_DB = RUN_DIR / "financial_intelligence_outputs.sqlite"
+JSON_DIR = RUN_DIR / "public" / "data"
+CSV_DIR = RUN_DIR / "output_csv"
 RAW_DATA_DIR = PROJECT_DIR.parent.parent / "data"
 RSS_SOURCE_FILE = RAW_DATA_DIR / "News Data" / "rss_sources.txt.txt"
 #: Exact article set from the last successful fetch, so a run reproduces it
 #: rather than re-reading live feeds that have moved on.
-NEWS_SNAPSHOT = INPUT_DB.parent / "news_snapshot.json"
+NEWS_SNAPSHOT = Path(os.environ.get("PIPELINE_NEWS_SNAPSHOT", INPUT_DB.parent / "news_snapshot.json"))
 
 #: How this run obtained its news: "fetched-live" or "replayed". Recorded so
 #: the manifest reports what actually happened rather than inferring it from
 #: whether a snapshot file exists -- a live run also writes one.
 NEWS_MODE = "fetched-live"
-CSV_DIR.mkdir(exist_ok=True)
+CSV_DIR.mkdir(parents=True, exist_ok=True)
 JSON_DIR.mkdir(parents=True, exist_ok=True)
 
-REGIME_LABELS = ["Bull / Expansion","Bear / Stress","Sideways / Neutral","Recovery","High Volatility / Risk-Off"]
 FACTORS = ["Momentum","Value","Quality","Low Volatility"]
 # Names selected per factor per rebalance.
 #
@@ -84,13 +79,12 @@ FACTORS = ["Momentum","Value","Quality","Low Volatility"]
 # cash and the portfolio collapsed to a handful of names. 30 names at 5% caps
 # at 150%, which funds the book with room to vary position sizes.
 TOP_K = 30
-TX_COST = 0.001  # 0.10% per side
+TX_COST = COST_BPS / 10_000  # per side on traded sleeve weight
 
 # Months of history required before the regime model is allowed to score a
 # month out of sample. Below this the mixture cannot be fitted and given
 # anything but a memorised answer.
 REGIME_MIN_TRAIN_MONTHS = 60
-REGIME_MODEL_VERSION = "GMM-5-spherical-walkforward"
 
 # ─── Helpers ───
 def write_json(name, data):
@@ -117,33 +111,6 @@ def fmt_month(d):
     if isinstance(d, str): return d[:7]
     return d[:7]
 
-def news_lookup_from_features(news_features=None):
-    lookup = {}
-    for row in news_features or []:
-        month = str(row.get("month", ""))[:7]
-        if not month:
-            continue
-        lookup[month] = {
-            "news_sentiment": safe_float(row.get("sentiment_score")) or 0.0,
-            "negative_news_ratio": safe_float(row.get("negative_ratio")) or 0.0,
-            "risk_event_count": safe_float(row.get("risk_event_count")) or 0.0,
-            "news_confidence": safe_float(row.get("news_confidence")) or 0.0,
-            "article_count": safe_float(row.get("article_count")) or 0.0,
-        }
-    return lookup
-
-def news_stress_score(news_row):
-    if not news_row:
-        return 0.0
-    negative = max(0.0, min(1.0, float(news_row.get("negative_news_ratio", 0.0) or 0.0)))
-    confidence = max(0.0, min(1.0, float(news_row.get("news_confidence", 0.0) or 0.0)))
-    sentiment = float(news_row.get("news_sentiment", 0.0) or 0.0)
-    risk_count = float(news_row.get("risk_event_count", 0.0) or 0.0)
-    risk_component = min(1.0, risk_count / 30.0)
-    sentiment_component = max(0.0, -sentiment)
-    raw = 0.45 * negative + 0.35 * risk_component + 0.20 * sentiment_component
-    return round(min(1.0, raw * max(0.35, confidence)), 4)
-
 def top_news_for_month(news_articles=None, month="", limit=5):
     month_key = str(month)[:7]
     rows = [
@@ -165,17 +132,16 @@ def clean_text(s):
 
 def parse_rss_datetime(value):
     if not value:
-        return datetime.datetime.now(datetime.timezone.utc)
+        return None
     try:
-        dt = parsedate_to_datetime(value)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
-        return dt.astimezone(datetime.timezone.utc)
-    except Exception:
+        stamp = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
         try:
-            return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(datetime.timezone.utc)
-        except Exception:
-            return datetime.datetime.now(datetime.timezone.utc)
+            stamp = datetime.datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            return None
+    return stamp.astimezone(chronology.IST) if stamp.utcoffset() is not None else None
+
 
 def find_child_text(node, names):
     for child in list(node):
@@ -243,6 +209,9 @@ def rss_news_agent():
     def _flag(name: str) -> bool:
         return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
+    if _flag("PIPELINE_NO_NEWS"):
+        NEWS_MODE = "disabled"
+        return _news_outputs_from([], [])
     replay = _flag("NEWS_REPLAY")
     if replay and NEWS_SNAPSHOT.exists():
         try:
@@ -260,11 +229,11 @@ def rss_news_agent():
                 )
                 NEWS_MODE = "replayed"
                 return _news_outputs_from(cached, [], from_snapshot=True)
-            print("  NEWS_REPLAY=1 but the snapshot holds no articles; fetching live.")
+            raise ValueError("NEWS_REPLAY requires a valid snapshot with articles; use PIPELINE_NO_NEWS for empty input")
         except (OSError, json.JSONDecodeError, AttributeError, TypeError) as exc:
-            print(f"  Snapshot unreadable ({exc}); falling back to a live fetch.")
+            raise ValueError("Frozen news snapshot is unreadable") from exc
     elif replay:
-        print("  NEWS_REPLAY=1 but no snapshot exists; fetching live.")
+        raise FileNotFoundError("NEWS_REPLAY requires an existing news snapshot")
 
     NEWS_MODE = "fetched-live"
 
@@ -299,14 +268,7 @@ def rss_news_agent():
 
     # Entity tagging needs the universe, so the matcher tables are built once
     # from the database before any article is scored.
-    try:
-        _c = sqlite3.connect(str(INPUT_DB))
-        _syms = [r[0] for r in _c.execute("SELECT DISTINCT symbol FROM fundamentals_monthly") if r[0]]
-        _secs = [r[0] for r in _c.execute("SELECT DISTINCT sector FROM fundamentals_monthly") if r[0]]
-        _c.close()
-    except Exception:
-        _syms, _secs = [], []
-    matchers = news_relevance.build_matchers(_syms, _secs)
+    matchers = build_news_matchers()
 
     for feed_url in sorted(sources):
         try:
@@ -325,14 +287,14 @@ def rss_news_agent():
             title = clean_text(node.get("title", ""))
             summary = clean_text(node.get("summary", "") or node.get("description", ""))
             link = clean_text(node.get("link", ""))
-            published_raw = node.get("published", "") or node.get("updated", "")
+            published_raw = node.get("published", "")
             published = parse_rss_datetime(published_raw)
-            if not title or not link:
+            if not title or not link or published is None:
                 continue
             sentiment, risk_count = sentiment_and_risk(title, summary)
             tags = news_relevance.score_article(title, summary, matchers)
-            aid = hashlib.sha1(f"{link}|{title}".encode("utf-8", errors="ignore")).hexdigest()[:16]
-            articles_by_id[aid] = {
+            aid = hashlib.sha1(news_relevance.article_key({"url": link}).encode("utf-8")).hexdigest()[:16]
+            articles_by_id.setdefault(aid, {
                 "article_id": aid,
                 "source": src,
                 "title": title[:240],
@@ -349,7 +311,7 @@ def rss_news_agent():
                 "relevance": tags["relevance"],
                 "relevance_band": tags["relevance_band"],
                 "feed_url": feed_url
-            }
+            })
 
     articles = sorted(articles_by_id.values(), key=lambda x: x["published_at"], reverse=True)
     if failed_feeds and not articles_by_id:
@@ -361,6 +323,12 @@ def rss_news_agent():
     print(f"  News tagging: {_cov['tagged_with_symbols']}/{_cov['articles']} articles name a "
           f"constituent ({_cov['symbol_tag_pct']}%); bands {_cov['bands']}")
     return _news_outputs_from(articles, failed_feeds)
+
+
+def build_news_matchers():
+    with sqlite3.connect(INPUT_DB.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+        rows = conn.execute("SELECT DISTINCT symbol,sector,company_name FROM fundamentals_monthly").fetchall()
+    return news_relevance.build_matchers([r[0] for r in rows], [r[1] for r in rows], [(r[0],r[2]) for r in rows])
 
 
 def _news_outputs_from(articles, failed_feeds, from_snapshot=False):
@@ -377,6 +345,17 @@ def _news_outputs_from(articles, failed_feeds, from_snapshot=False):
     an untagged one contributing almost nothing, while the untagged article is
     still counted in `article_count` so coverage stays visible.
     """
+    eligible = {}
+    matchers = build_news_matchers() if articles else None
+    for article in sorted(articles, key=lambda row: (row.get("published_at", ""), row.get("article_id", ""))):
+        stamp = parse_rss_datetime(article.get("published_at"))
+        if stamp and chronology.available_by(stamp.isoformat(), RUN_AS_OF):
+            key = news_relevance.article_key(article)
+            if key:
+                evidence = news_relevance.score_article(article.get("title", ""), article.get("summary", ""), matchers)
+                eligible.setdefault(key, {**article, **evidence, "published_at": stamp.isoformat(),
+                    "published_date": stamp.date().isoformat(), "month": stamp.strftime("%Y-%m")})
+    articles = list(eligible.values())
     monthly = {}
     daily = {}
     for a in articles:
@@ -610,244 +589,145 @@ def data_validation_agent(conn):
     return report, symbols, excluded, survivorship
 
 # ─── RegimeDetectionAgent ───
+def decision_timing(conn, months):
+    calendar_path = os.environ.get("PIPELINE_TRADING_CALENDAR")
+    calendar = json.loads(Path(calendar_path).read_text(encoding="utf-8")) if calendar_path else {}
+    try:
+        sessions = list(conn.execute(
+            "SELECT date, fetched_at FROM market_index_daily WHERE upper(trim(index_name)) = 'NIFTY 200'"
+        ))
+    except sqlite3.OperationalError:
+        sessions = []
+    local_day = datetime.datetime.fromisoformat(RUN_AS_OF).astimezone(chronology.IST).date().isoformat()
+    if any(day > local_day or (day == local_day and not chronology.available_by(stamp, RUN_AS_OF))
+           for day, stamp in sessions):
+        raise ValueError("The copied database contains price observations after PIPELINE_AS_OF")
+    # Frozen historical verification can require a dated feature input in
+    # addition to the presence of an observation in the current SQLite.
+    observed = [day for day, stamp in sessions if chronology.available_by(stamp, RUN_AS_OF)]
+    timely = [day for day, stamp in sessions if chronology.available_by(stamp, chronology.end_of_day(day))]
+    if "verified_observation_sessions" in calendar:
+        timely = sorted(set(timely).intersection(calendar["verified_observation_sessions"]))
+    return chronology.decision_calendar(months, calendar.get("sessions", []), observed,
+                                        RUN_AS_OF, calendar.get("first_complete_month"), timely)
+
+
 def regime_detection_agent(conn, news_features=None):
-    print("[RegimeDetectionAgent] Starting...")
-    cursor = conn.cursor()
-
-    # Load regime features
-    cursor.execute("SELECT * FROM regime_features_monthly ORDER BY month")
-    cols = [d[0] for d in cursor.description]
-    rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
-    if not rows:
-        print("  WARNING: No regime features found, generating from market data")
-        return generate_regime_from_market(conn)
-
-    news_lookup = news_lookup_from_features(news_features)
-
-    months = [r["month"][:7] for r in rows]
-
-    # Feature selection: market state only. Data-coverage columns such as
-    # stock_coverage_x correlate with the month index and would make the model
-    # cluster data-availability eras rather than regimes.
-    feature_cols = regime_model.select_feature_columns(cols, rows)
-    dropped = [c for c in cols if c not in feature_cols and c != "month"]
-    X, constant_cols = regime_model.build_matrix(rows, feature_cols)
-    if dropped:
-        print(f"  Features used ({len(feature_cols)}): {', '.join(feature_cols)}")
-        print(f"  Features dropped: {', '.join(dropped)}")
-    if constant_cols:
-        print(f"  Constant columns dropped: {', '.join(constant_cols)}")
-
-    n_clusters = min(5, len(rows))
-    # Walk-forward: each month is scored by a model fitted only on the months
-    # before it, so the reported confidence is out of sample.
-    labels, probs, first_scored = regime_model.fit_and_score(
-        X, n_clusters=n_clusters, min_train=REGIME_MIN_TRAIN_MONTHS
-    )
-    n_params = regime_model.spherical_param_count(n_clusters, X.shape[1])
-    print(
-        f"  GMM-{n_clusters} spherical, {n_params} free parameters over "
-        f"{X.shape[1]} features; scored out of sample from month {months[first_scored] if first_scored < len(months) else 'n/a'}"
-    )
-
-    # Name the clusters. Only months the model actually scored participate, so
-    # the names reflect real clusters rather than the warm-up filler.
-    scored_idx = [i for i in range(len(months)) if labels[i] is not None]
-    scored_labels = [labels[i] for i in scored_idx]
-    char_map = regime_model.label_clusters(
-        X[[i for i in scored_idx]],
-        scored_labels,
-        n_clusters,
-    )
-    by_return = sorted(range(n_clusters), key=lambda i: char_map[i]["mean_ret"], reverse=True)
-
-    # Does the clustering actually separate forward returns? Reported either
-    # way: the regime names are a labelling convention, and this is the check
-    # on whether they correspond to anything economic.
-    ret_idx = (
-        regime_model.MARKET_FEATURE_COLUMNS.index("nifty_1m_return")
-        if "nifty_1m_return" in regime_model.MARKET_FEATURE_COLUMNS
-        else 0
-    )
-    forward = [
-        X[i + 1, ret_idx] if i + 1 < X.shape[0] else float("nan")
-        for i in scored_idx
-    ]
-    separation = regime_model.cluster_separation(forward, scored_labels)
-    if separation is None:
-        print("  Regime separation: too few observations to test.")
-    elif separation["clusters_separate_returns"]:
-        print(
-            f"  Regime separation: clusters DO separate forward returns "
-            f"(F = {separation['f_statistic']}, critical ~{separation['f_critical_approx']})."
-        )
-    else:
-        print(
-            f"  Regime separation: clusters do NOT separate forward returns "
-            f"(F = {separation['f_statistic']} < ~{separation['f_critical_approx']}). "
-            f"The regime names are descriptive labels, not a validated forecast."
-        )
-
-    label_map = {}
-    if n_clusters >= 5:
-        label_map[by_return[0]] = "Bull / Expansion"
-        label_map[by_return[1]] = "Recovery"
-        label_map[by_return[2]] = "Sideways / Neutral"
-        label_map[by_return[3]] = "High Volatility / Risk-Off"
-        label_map[by_return[4]] = "Bear / Stress"
-    elif n_clusters == 4:
-        label_map[by_return[0]] = "Bull / Expansion"
-        label_map[by_return[1]] = "Recovery"
-        label_map[by_return[2]] = "Sideways / Neutral"
-        label_map[by_return[3]] = "Bear / Stress"
-    else:
-        for i, sc in enumerate(by_return):
-            label_map[sc] = REGIME_LABELS[min(i, len(REGIME_LABELS)-1)]
-
+    cursor = conn.execute("SELECT * FROM regime_features_monthly ORDER BY month")
+    rows = [dict(zip((d[0] for d in cursor.description), row)) for row in cursor]
+    months = [row["month"][:7] for row in rows]
+    timing = decision_timing(conn, months)
+    last_allowed_month = datetime.datetime.fromisoformat(RUN_AS_OF).astimezone(chronology.IST).strftime("%Y-%m")
+    if months and months[-1] > last_allowed_month:
+        raise ValueError("The copied database contains a monthly bucket after PIPELINE_AS_OF")
+    folds = regime_model.walk_forward(rows, min_train=REGIME_MIN_TRAIN_MONTHS)
+    verified = verified_feature_rows(timing)
+    verified_folds = dict(zip((row["month"] for row in verified),
+                              regime_model.walk_forward(verified, min_train=REGIME_MIN_TRAIN_MONTHS)))
+    fields = {
+        "Bull / Expansion": "prob_bull_expansion", "Bear / Stress": "prob_bear_stress",
+        "Sideways / Neutral": "prob_sideways_neutral", "Recovery": "prob_recovery",
+        "High Volatility / Risk-Off": "prob_high_vol_risk_off",
+    }
     predictions = []
-    prev_probs = None
-    for i, month in enumerate(months):
-        nf = news_lookup.get(month, {})
-        ns = news_stress_score(nf)
-
-        if labels[i] is None or probs[i] is None:
-            # Warm-up month: the model has not seen enough history to score
-            # this month out of sample. Reported as unscored rather than given
-            # a fabricated confidence.
-            predictions.append({
-                "month": month,
-                "regime_label": "Unscored",
-                "regime_cluster": None,
-                "regime_confidence": None,
-                "transition_risk": None,
-                "prob_bull_expansion": None,
-                "prob_bear_stress": None,
-                "prob_sideways_neutral": None,
-                "prob_recovery": None,
-                "prob_high_vol_risk_off": None,
-                # Deliberately NOT REGIME_MODEL_VERSION. The mixture was never
-                # fitted on this month, so labelling it with the GMM version
-                # would assert a provenance the output does not have.
-                "model_version": "not-scored-warmup",
-                "is_warmup": True,
-                "news_sentiment": round(float(nf.get("news_sentiment", 0.0)), 4),
-                "negative_news_ratio": round(float(nf.get("negative_news_ratio", 0.0)), 4),
-                "risk_event_count": round(float(nf.get("risk_event_count", 0.0)), 4),
-                "news_confidence": round(float(nf.get("news_confidence", 0.0)), 4),
-                "news_stress_score": ns,
-            })
-            continue
-
-        p = probs[i]
-        conf = float(np.max(p))
-        if prev_probs is not None:
-            instability = float(np.sum(np.abs(p - prev_probs))) / 2
-            trans_risk = (1 - conf) * 0.5 + instability * 0.5
-        else:
-            trans_risk = 1 - conf
-        trans_risk = min(1.0, trans_risk + 0.35 * ns)
-        # News stress lowers confidence, but never below 0 and never above the
-        # model's own out-of-sample probability.
-        conf_adj = max(0.0, min(conf, conf - 0.10 * ns))
-
-        predictions.append({
-            "month": month,
-            "regime_label": label_map[labels[i]],
-            "regime_cluster": int(labels[i]),
-            "regime_confidence": round(conf_adj, 4),
-            "transition_risk": round(trans_risk, 4),
-            "prob_bull_expansion": round(float(p[by_return[0]]), 4) if len(by_return) > 0 else None,
-            "prob_bear_stress": round(float(p[by_return[-1]]), 4) if len(by_return) > 0 else None,
-            "prob_sideways_neutral": round(float(p[by_return[len(by_return)//2]]), 4) if len(by_return) > 0 else None,
-            "prob_recovery": round(float(p[by_return[1]]), 4) if len(by_return) > 1 else None,
-            "prob_high_vol_risk_off": round(float(p[by_return[3]]), 4) if len(by_return) > 3 else None,
-            "model_version": REGIME_MODEL_VERSION,
-            "is_warmup": False,
-            "news_sentiment": round(float(nf.get("news_sentiment", 0.0)), 4),
-            "negative_news_ratio": round(float(nf.get("negative_news_ratio", 0.0)), 4),
-            "risk_event_count": round(float(nf.get("risk_event_count", 0.0)), 4),
-            "news_confidence": round(float(nf.get("news_confidence", 0.0)), 4),
-            "news_stress_score": ns,
-        })
-        prev_probs = p
-
-    # Attach the separation diagnostic to the newest record so the dashboard
-    # can state whether the regime names carry predictive meaning.
-    if predictions and separation is not None:
-        predictions[-1]["cluster_separation"] = separation
-
-    write_json("regime_predictions", predictions)
-    headers = ["month","regime_label","regime_cluster","regime_confidence","transition_risk",
-               "prob_bull_expansion","prob_bear_stress","prob_sideways_neutral","prob_recovery",
-               "prob_high_vol_risk_off","model_version","is_warmup","news_sentiment","negative_news_ratio","risk_event_count","news_confidence","news_stress_score"]
-    write_csv("regime_predictions_monthly", predictions, headers)
-    scored = sum(1 for p in predictions if not p["is_warmup"])
-    print(f"[RegimeDetectionAgent] Done. {len(predictions)} months ({scored} scored, {len(predictions)-scored} warm-up).")
-    return predictions
-
-def generate_regime_from_market(conn):
-    """Fallback: generate regime from market index data if regime_features_monthly is empty."""
-    cursor = conn.cursor()
-    cursor.execute("SELECT month, monthly_close AS close, monthly_return AS return FROM market_index_monthly WHERE index_name LIKE '%Nifty%' ORDER BY month")
-    rows = cursor.fetchall()
-    if not rows:
-        cursor.execute("SELECT month, monthly_close AS close FROM market_index_monthly ORDER BY month")
-        rows = cursor.fetchall()
-
-    if not rows:
-        return []
-
-    months = [r[0][:7] for r in rows]
-    closes = [float(r[1]) if r[1] else 0 for r in rows]
-    rets = []
-    for i, r in enumerate(rows):
-        if len(r) > 2 and r[2] is not None:
-            rets.append(float(r[2]))
-        elif i > 0 and closes[i-1] > 0:
-            rets.append((closes[i] - closes[i-1]) / closes[i-1])
-        else:
-            rets.append(0.0)
-
-    # Simple regime classification based on rolling returns and volatility
-    predictions = []
-    for i, month in enumerate(months):
-        if i < 12:
-            regime = "Sideways / Neutral"
-            conf = 0.5
-        else:
-            ret_1m = rets[i]
-            ret_3m = sum(rets[i-2:i+1]) / 3 if i >= 2 else ret_1m
-            ret_6m = sum(rets[i-5:i+1]) / 6 if i >= 5 else ret_1m
-            vol_6m = np.std(rets[i-5:i+1]) if i >= 5 else abs(ret_1m)
-
-            if ret_3m > 0.03 and ret_6m > 0.05:
-                regime = "Bull / Expansion"; conf = 0.75
-            elif ret_3m < -0.03 and ret_6m < -0.05:
-                regime = "Bear / Stress"; conf = 0.75
-            elif vol_6m > 0.07:
-                regime = "High Volatility / Risk-Off"; conf = 0.60
-            elif ret_1m > 0 and ret_6m < 0:
-                regime = "Recovery"; conf = 0.60
-            else:
-                regime = "Sideways / Neutral"; conf = 0.55
-
-        pred = {
-            "month": month, "regime_label": regime, "regime_cluster": REGIME_LABELS.index(regime),
-            "regime_confidence": round(conf, 4), "transition_risk": round(1-conf, 4),
-            "prob_bull_expansion": 0.2, "prob_bear_stress": 0.2,
-            "prob_sideways_neutral": 0.2, "prob_recovery": 0.2,
-            "prob_high_vol_risk_off": 0.2, "model_version": "rule-fallback-v1"
+    previous = None
+    previous_scope = None
+    for month, fold in zip(months, folds):
+        strict_fold = verified_folds.get(month)
+        scope = "verified_point_in_time" if strict_fold else "legacy_monthly_research"
+        fold = strict_fold or fold
+        if scope != previous_scope:
+            previous = None
+        previous_scope = scope
+        row = {
+            "month": month, **timing[month], "input_scope": scope, **dict.fromkeys(fields.values()),
+            "regime_label": "Unscored", "regime_cluster": None, "regime_confidence": None,
+            "transition_risk": None, "is_warmup": fold is None,
+            "model_version": "not-scored-warmup",
         }
-        pred["prob_" + regime.lower().replace(" / ","_").replace("-","_")] = round(conf, 4)
-        predictions.append(pred)
+        if fold:
+            slot = fold["stable_id"]
+            posterior = np.array(fold["posterior"])
+            confidence = float(posterior[slot])
+            instability = float(np.abs(previous - posterior).sum()) / 2 if previous is not None else None
+            for component, name in fold["names"].items():
+                row[fields[name]] = float(posterior[component])
+            row.update(regime_label=fold["names"].get(slot, "Unclassified"),
+                       regime_cluster=slot, regime_confidence=confidence,
+                       membership_probability=confidence, stable_posterior=fold["posterior"],
+                       unnamed_probability=sum(p for i, p in enumerate(fold["posterior"]) if i not in fold["names"]),
+                       transition_risk=1 - confidence if instability is None else (1 - confidence + instability) / 2,
+                       model_version="GMM-spherical-causal-v2",
+                       fold_provenance={k: fold[k] for k in ("features", "training_start", "training_end",
+                                                            "training_observations")} |
+                                       {"information_cutoff": timing[month]["information_cutoff"]})
+            previous = posterior
+        predictions.append(row)
 
+    outcomes = verified_outcomes(timing)
+    separation = regime_model.cluster_separation(
+        [outcomes.get(month, {}).get("nifty_200_return") for month in months],
+        [row["regime_cluster"] if row["input_scope"] == "verified_point_in_time" else None
+         for row in predictions],
+    )
+    write_json("regime_separation", separation)
     write_json("regime_predictions", predictions)
-    write_csv("regime_predictions_monthly", predictions, ["month","regime_label","regime_cluster","regime_confidence","transition_risk","prob_bull_expansion","prob_bear_stress","prob_sideways_neutral","prob_recovery","prob_high_vol_risk_off","model_version","news_sentiment","negative_news_ratio","risk_event_count","news_confidence","news_stress_score"])
-    print(f"[RegimeDetectionAgent] Fallback done. {len(predictions)} predictions.")
+    write_csv("regime_predictions_monthly", predictions, [
+        "month", "regime_label", "regime_cluster", "regime_confidence", "transition_risk",
+        *fields.values(), "model_version", "is_warmup", "decision_status", "information_cutoff",
+    ])
     return predictions
 
-# ─── FactorScoringAgent ───
-def _rebuild_fundamental_factors(conn, months, excluded):
+
+def verified_feature_rows(timing):
+    path = os.environ.get("PIPELINE_VERIFIED_REGIME_FEATURES")
+    if not path:
+        return []
+    source = json.loads(Path(path).read_text(encoding="utf-8"))
+    verified = {}
+    for row in source:
+        month = row["month"]
+        signal = timing.get(month, {})
+        if (signal.get("decision_status") == "finalized" and signal["signal_date"] == row.get("observation_date")
+                and chronology.available_by(row.get("available_at"), signal["information_cutoff"])):
+            if month in verified:
+                raise ValueError(f"Duplicate verified feature row for {month}")
+            # No undocumented macro releases or non-market columns enter a fold.
+            verified[month] = {"month": month, **{key: row.get(key) for key in regime_model.MARKET_FEATURE_COLUMNS}}
+    return [verified[month] for month in sorted(verified)]
+
+
+def verified_outcomes(timing):
+    """Read externally verified executable outcomes. The legacy close proxy is ineligible."""
+    path = os.environ.get("PIPELINE_VERIFIED_OUTCOMES")
+    if not path:
+        return {}
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    result = {}
+    for row in rows:
+        month = row["signal_month"]
+        signal = timing.get(month, {})
+        following = timing.get(chronology.month_after(month), {})
+        start = signal.get("execution_date")
+        end = following.get("execution_date")
+        stamp = row.get("outcome_available_at")
+        if (start and end and row.get("execution_date") == start and row.get("return_end_date") == end
+                and chronology.available_by(chronology.end_of_day(end), stamp)
+                and chronology.available_by(stamp, RUN_AS_OF)):
+            if month in result:
+                raise ValueError(f"Duplicate verified outcome for {month}")
+            fields = [key + "_return" for key in ensemble_optimizer.FACTOR_KEYS]
+            fields += ["nifty_200_return", "universe_equal_weight_return", "universe_equal_weight_turnover"]
+            clean = {key: float(row[key]) if regime_model.finite(row.get(key)) else None for key in fields}
+            if any(v is not None and (v < 0 if key.endswith("_turnover") else v <= -1)
+                   for key, v in clean.items()):
+                raise ValueError(f"Invalid observation for {month}")
+            result[month] = {**row, **clean, "month": month}
+    return result
+
+
+# Factor scoring
+def _rebuild_fundamental_factors(conn, months, excluded, cutoffs):
     """Rebuild Value and Quality from raw fundamentals, per month.
 
     Uses the engine in `factor_engine.py`, which winsorizes, sector-neutralises
@@ -861,7 +741,7 @@ def _rebuild_fundamental_factors(conn, months, excluded):
         fetched = cur.fetchall()
         fcols = [d[0] for d in cur.description]
     except sqlite3.Error:
-        print("  WARNING: fundamentals_monthly unavailable; keeping stored factor scores")
+        print("  WARNING: fundamentals_monthly unavailable; withholding Value/Quality")
         return {}
     metric_cols = [c for c in fcols if c in {
         "monthly_pe", "earnings_yield_ttm", "debt_equity",
@@ -873,7 +753,9 @@ def _rebuild_fundamental_factors(conn, months, excluded):
         d = dict(zip(fcols, r))
         if d.get("symbol") in excluded:
             continue
-        by_month.setdefault(str(d["month"])[:7], []).append(d)
+        month = str(d["month"])[:7]
+        if chronology.available_by(d.get("available_date"), cutoffs.get(month)):
+            by_month.setdefault(month, []).append(d)
 
     for m in months:
         rows = by_month.get(m)
@@ -954,7 +836,15 @@ def factor_scoring_agent(conn, regime_preds, excluded=frozenset(), survivorship=
     # stored values came from a global z-score with no outlier bound, which let
     # a single 1893x P/E decide the ranking, and no coverage rule, which scored
     # stocks whose only populated metric was debt/equity.
-    rebuilt = _rebuild_fundamental_factors(conn, months, excluded)
+    timing = decision_timing(conn, months)
+    cutoffs = {m: row["information_cutoff"] for m, row in timing.items()}
+    rebuilt = _rebuild_fundamental_factors(conn, months, frozenset(), cutoffs)
+    price_dates = {}
+    for symbol, month in conn.execute("SELECT DISTINCT symbol, month FROM stock_prices_monthly ORDER BY month"):
+        price_dates.setdefault(symbol, []).append(month[:7])
+    fundamental_dates = {}
+    for symbol, month, available in conn.execute("SELECT DISTINCT symbol, month, available_date FROM fundamentals_monthly"):
+        fundamental_dates.setdefault(symbol, []).append((month[:7], available))
     if rebuilt:
         val_n = sum(1 for m in rebuilt if rebuilt[m][0])
         qual_n = sum(1 for m in rebuilt if rebuilt[m][1])
@@ -986,14 +876,17 @@ def factor_scoring_agent(conn, regime_preds, excluded=frozenset(), survivorship=
         month_rows = [
             r for r in rows
             if r["month"][:7] == month
-            and r.get("symbol") not in excluded
             and r.get("symbol") in tradable
+            and sum(m <= month for m in price_dates.get(r["symbol"], [])) >= universe_policy.MIN_PRICE_MONTHS
+            and len({m for m, stamp in fundamental_dates.get(r["symbol"], [])
+                     if m <= month and chronology.available_by(stamp, cutoffs[month])})
+                >= universe_policy.MIN_FUNDAMENTAL_MONTHS
         ]
         rb = rebuilt.get(month)
         for fname, fcol in factor_map.items():
             override = None
-            if rb and fname in ("Value", "Quality"):
-                override = rb[0] if fname == "Value" else rb[1]
+            if fname in ("Value", "Quality"):
+                override = rb[0 if fname == "Value" else 1] if rb else {}
             scored = []
             for r in month_rows:
                 sym = r.get("symbol")
@@ -1100,7 +993,7 @@ def factor_forecast_agent(conn, baskets, regime_preds, excluded=frozenset()):
         sym = r.get("symbol")
         m = r["month"][:7]
         close = r.get("close")
-        if sym and close and sym not in excluded:
+        if sym and close:
             price_lookup[(sym, m)] = float(close)
 
     months = sorted(set(r["month"][:7] for r in price_rows if r.get("month")))
@@ -1114,12 +1007,15 @@ def factor_forecast_agent(conn, baskets, regime_preds, excluded=frozenset()):
         prev_month = months[i-1]
         curr_month = months[i]
 
-        fr = {"month": curr_month}
+        if chronology.month_after(prev_month) != curr_month:
+            continue
+        fr = {"month": curr_month, "signal_month": prev_month,
+              "return_definition": "legacy_calendar_close_proxy", "outcome_available_at": None}
         for fname in factors:
             # Get selected stocks from previous month
             selected = [b for b in baskets if str(b["month"])[:7] == prev_month and b["factor_name"] == fname and b["selected_flag"]]
             if not selected:
-                fr[fname.lower().replace(" ", "_") + "_return"] = 0.0
+                fr[fname.lower().replace(" ", "_") + "_return"] = None
                 continue
 
             rets = []
@@ -1131,7 +1027,7 @@ def factor_forecast_agent(conn, baskets, regime_preds, excluded=frozenset()):
                 if r is not None:
                     rets.append(r)
 
-            fr[fname.lower().replace(" ", "_") + "_return"] = round(float(np.mean(rets)) if rets else 0.0, 6)
+            fr[fname.lower().replace(" ", "_") + "_return"] = round(float(np.mean(rets)), 6) if len(rets) == len(selected) else None
 
         factor_returns.append(fr)
 
@@ -1174,11 +1070,11 @@ def factor_forecast_agent(conn, baskets, regime_preds, excluded=frozenset()):
         for fname in factors:
             key = fname.lower().replace(" ", "_") + "_return"
             vals = [g[key] for g in basis if key in g and g[key] is not None]
-            er[fname] = round(float(np.mean(vals)) if vals else 0.0, 6)
+            er[fname] = round(float(np.mean(vals)), 6) if vals else None
 
         ret_matrix = [
-            [g.get(fk + "_return", 0.0) or 0.0 for fk in fkeys]
-            for g in basis
+            [g[fk + "_return"] for fk in fkeys]
+            for g in basis if all(regime_model.finite(g.get(fk + "_return")) for fk in fkeys)
         ]
 
         cov_dict = {fi: {} for fi in fkeys}
@@ -1245,253 +1141,134 @@ def factor_forecast_agent(conn, baskets, regime_preds, excluded=frozenset()):
     return factor_returns, diagnostics
 
 # ─── AllocationOptimizerAgent ───
+def assert_finalized_history(name, rows):
+    """A preview or a revised input cannot silently replace a finalized record."""
+    path = JSON_DIR / (name + ".json")
+    if not path.exists():
+        return
+    previous = json.loads(path.read_text(encoding="utf-8"))
+    by_month = {row["month"]: row for row in rows}
+    for row in previous:
+        if row.get("decision_status") == "finalized" and by_month.get(row["month"]) != row:
+            raise ValueError(f"Existing finalized {name} for {row['month']} would change; replay to a new directory")
+
+
 def allocation_optimizer_agent(factor_returns, diagnostics, regime_preds, news_features=None, news_articles=None):
-    print("[AllocationOptimizerAgent] Starting...")
-    allocations = []
-    decisions = []
-    ensemble_report = ensemble_optimizer.optimize_allocation_ensemble(
-        factor_returns, diagnostics, regime_preds, news_features
-    )
-    write_json("ensemble_optimizer", ensemble_report)
-    ensemble_params = ensemble_report.get("selected_parameters") or {}
-    ensemble_weights = ensemble_report.get("selected_model_weights") or {
-        "gmm_regime": 0.35,
-        "hmm_persistence": 0.30,
-        "jump_risk": 0.20,
-        "bayesian_recent": 0.15,
-    }
-    winner_baseline = (ensemble_report.get("winner_baseline") or {}).get("model", "")
-
-    regime_lookup = {str(p["month"])[:7]: p for p in regime_preds}
-    diag_lookup = {str(d["month"])[:7]: d for d in diagnostics}
-    news_lookup = news_lookup_from_features(news_features)
-
-    factors = ["Momentum","Value","Quality","Low Volatility"]
-    fkeys = ["momentum","value","quality","low_volatility"]
-
-    prev_weights = np.array([0.25, 0.25, 0.25, 0.25])
-
-    # Expected returns are estimated from a TRAILING window of factor returns
-    # that stops at the PREVIOUS month.
-    #
-    # The weights decided for month M are traded during month M, so they may
-    # only use information available before M. Using month M's own realised
-    # factor return here made the optimizer pick the factor that was about to
-    # win: correlation(weight, same-month return) reached +0.61, and the
-    # backtest compounded that into a 69% CAGR that no real strategy achieves.
-    #
-    # The window is trailing rather than expanding because an expanding mean
-    # barely moves over 150 months and would pin the weights near constant.
-    # Observations are exponentially decayed so recent months carry more weight
-    # without discarding the older sample entirely.
-    ER_WINDOW = int(ensemble_params.get("er_window", 24))
-    ER_HALFLIFE = float(ensemble_params.get("er_halflife", 12.0))
-    MIN_ER_OBS = 12
-    prior_vol = 0.04  # ~4% monthly factor volatility, used only as a fallback
-    turnover_pen = float(ensemble_params.get("turnover_penalty", 0.02))
-    concentration_pen = float(ensemble_params.get("concentration_penalty", 0.05))
-    news_multiplier = float(ensemble_params.get("news_multiplier", 1.0))
-
-    for idx, fr in enumerate(factor_returns):
-        month = fr["month"]
-        regime = regime_lookup.get(month, {})
-        diag = diag_lookup.get(month, {})
-
-        window = factor_returns[max(0, idx - ER_WINDOW):idx]
-        if len(window) >= MIN_ER_OBS:
-            ages = np.arange(len(window) - 1, -1, -1, dtype=float)  # 0 = most recent
-            decay = 0.5 ** (ages / ER_HALFLIFE)
-            decay = decay / decay.sum()
-            er = np.array([
-                float(np.dot(decay, [h.get(k + "_return", 0.0) or 0.0 for h in window]))
-                for k in fkeys
-            ])
-        else:
-            # Not enough history to estimate anything; hold equal weights
-            # rather than acting on a handful of observations.
-            er = np.zeros(4)
-
-        news = news_lookup.get(month, {})
-        ns = ensemble_optimizer.news_stress_score(news)
-        er = ensemble_optimizer.adjusted_expected_returns(
-            er, regime, news, ensemble_weights, news_multiplier
-        )
-
-        # Covariance from the expanding-window diagnostics, which are built
-        # only from months up to and including this one.
-        cov = None
-        if diag and diag.get("covariance_matrix"):
-            cm = diag["covariance_matrix"]
-            try:
-                cand = np.array(
-                    [[cm[fi][fj] for fj in fkeys] for fi in fkeys], dtype=float
-                )
-                if np.all(np.isfinite(cand)):
-                    cov = cand
-            except (KeyError, TypeError, ValueError):
-                cov = None
-        if cov is None:
-            # No usable covariance: assume independent factors at the prior
-            # volatility. Stated plainly rather than implied.
-            cov = np.eye(4) * (prior_vol ** 2)
-
-        # Grid search in 5% increments.
-        #
-        # The objective is risk-adjusted (expected return per unit of risk),
-        # not raw return minus a risk penalty. A mean-variance utility of
-        # `er - 0.75 * variance` is dominated by the variance term at these
-        # scales and collapses to the minimum-variance portfolio, i.e. equal
-        # weights in every month regardless of the signal. Dividing by risk
-        # makes the objective scale-free, so factors are compared on how good
-        # a return they buy per unit of volatility rather than on the absolute
-        # size of that return.
-        best_w = np.array([0.25, 0.25, 0.25, 0.25])
-        best_util = -1e9
-        # Diagnostics may report no redundancy (too few observations); treat
-        # that as "no evidence of redundancy" rather than as a number.
-        redundancy = (diag or {}).get("redundancy_score")
-        if redundancy is None:
-            redundancy = 0.0
-
-        # Grid search
-        step = 0.05
-        w_vals = np.arange(0, 0.55, step)
-        for w0 in w_vals:
-            for w1 in w_vals:
-                for w2 in w_vals:
-                    w3 = 1 - w0 - w1 - w2
-                    if w3 < -0.001 or w3 > 0.501:
-                        continue
-                    w = np.array([w0, w1, w2, w3])
-                    gross = float(w.sum())
-                    if gross <= 0:
-                        continue
-                    # Evaluate on a normalised portfolio so the ratio is
-                    # comparable across the whole grid.
-                    wn = w / gross
-                    mu = float(np.dot(wn, er))
-                    sd = math.sqrt(max(1e-12, float(wn @ cov @ wn)))
-                    turnover = float(np.sum(np.abs(wn - prev_weights)))
-                    # Concentrating into one correlated factor is penalised.
-                    concentration = float(np.sum(wn * wn))
-                    util = (
-                        mu / sd
-                        - turnover_pen * turnover
-                        - concentration_pen * (redundancy + 0.25) * concentration
-                    )
-                    if util > best_util:
-                        best_util = util
-                        best_w = wn.copy()
-
-        # Normalize
-        total = best_w.sum()
-        if total > 0:
-            best_w = best_w / total
-
-        turnover = float(np.sum(np.abs(best_w - prev_weights)))
-        exp_ret = float(np.dot(best_w, er))
-        exp_risk = math.sqrt(max(0, float(best_w @ cov @ best_w)))
-
-        regime_label = regime.get("regime_label") or "Sideways / Neutral"
-        regime_conf = regime.get("regime_confidence")
-        if regime_conf is None:
-            # Warm-up month: the model could not score it. Hold at an
-            # explicitly neutral 0.5 rather than asserting confidence.
-            regime_conf = 0.5
-        tr = regime.get("transition_risk")
-        trans_risk = min(1.0, (0.5 if tr is None else tr) + 0.25 * ns)
-
-        alloc = {
-            "month": month,
-            "regime_label": regime_label,
-            "regime_confidence": regime_conf,
-            "transition_risk": trans_risk,
-            "momentum_weight": round(float(best_w[0]), 4),
-            "value_weight": round(float(best_w[1]), 4),
-            "quality_weight": round(float(best_w[2]), 4),
-            "low_volatility_weight": round(float(best_w[3]), 4),
-            "expected_return": round(exp_ret, 6),
-            "expected_risk": round(exp_risk, 6),
-            # The per-sleeve expected returns are persisted, not just their
-            # weighted sum. `forward_outlook` reports the forecast the model
-            # actually acted on; recomputing a separate estimate for display
-            # would let the panel and the optimiser disagree without anything
-            # in the data recording it.
-            "er_momentum": round(float(er[0]), 6),
-            "er_value": round(float(er[1]), 6),
-            "er_quality": round(float(er[2]), 6),
-            "er_low_volatility": round(float(er[3]), 6),
-            "er_window": ER_WINDOW,
-            "er_halflife": ER_HALFLIFE,
-            "er_observations": len(window),
-            "turnover": round(turnover, 4),
-            "redundancy_score": redundancy,
-            "optimizer_status": "bayesian_weighted_ensemble_grid_search",
-            "ensemble_gmm_weight": round(float(ensemble_weights.get("gmm_regime", 0.0)), 4),
-            "ensemble_hmm_weight": round(float(ensemble_weights.get("hmm_persistence", 0.0)), 4),
-            "ensemble_jump_weight": round(float(ensemble_weights.get("jump_risk", 0.0)), 4),
-            "ensemble_bayesian_weight": round(float(ensemble_weights.get("bayesian_recent", 0.0)), 4),
-            "winner_baseline_model": winner_baseline,
-            "news_sentiment": round(float(news.get("news_sentiment", 0.0)), 4),
-            "negative_news_ratio": round(float(news.get("negative_news_ratio", 0.0)), 4),
-            "risk_event_count": round(float(news.get("risk_event_count", 0.0)), 4),
-            "news_confidence": round(float(news.get("news_confidence", 0.0)), 4),
-            "news_stress_score": ns
+    """Allocate on signal-month rows. Legacy close proxies cannot enter selection."""
+    signals = {row["month"]: row for row in regime_preds}
+    outcomes = verified_outcomes(signals)
+    frozen = None
+    previous = np.full(4, 0.25)
+    allocations, decisions, previews = [], [], []
+    factors = ensemble_optimizer.FACTOR_LABELS
+    keys = ensemble_optimizer.FACTOR_KEYS
+    for month, signal in sorted(signals.items()):
+        cutoff = signal["information_cutoff"]
+        status = signal["decision_status"]
+        # Published RSS lacks a historically frozen, cutoff-specific feed for
+        # inner selection. It can annotate a current preview only.
+        articles = [article for article in (news_articles or [])
+                    if article.get("month") == month
+                    and chronology.available_by(article.get("published_at"), cutoff)] if status == "preview" else []
+        history = ensemble_optimizer.eligible_history(outcomes, cutoff, month)
+        if status == "finalized" and frozen is None:
+            frozen = ensemble_optimizer.select_for_outer_decision(outcomes, signals, month, cutoff)
+        candidate = frozen["candidate"] if frozen else ensemble_optimizer.FALLBACK
+        weights, er, cov, utility, observations = ensemble_optimizer.allocate(
+            candidate, history, ensemble_optimizer.eligible_regime(signal), {}, previous)
+        turnover = float(abs(weights - previous).sum())
+        timing = {k: signal[k] for k in ("signal_month", "observation_date", "signal_date",
+                                         "information_cutoff", "execution_date", "decision_status",
+                                         "return_measurement")}
+        allocation = {
+            "month": month, **timing, "regime_label": signal["regime_label"],
+            "regime_confidence": signal["regime_confidence"], "transition_risk": signal["transition_risk"],
+            **{key + "_weight": round(float(w), 6) for key, w in zip(keys, weights)},
+            **{key: round(float(candidate["model_weights"][model]), 6) for key, model in (
+                ("ensemble_gmm_weight", "gmm_regime"), ("ensemble_hmm_weight", "hmm_persistence"),
+                ("ensemble_jump_weight", "jump_risk"), ("ensemble_bayesian_weight", "bayesian_recent"))},
+            **{"er_" + key: None if er is None else round(float(er[i]), 6) for i, key in enumerate(keys)},
+            "expected_return": None if er is None else round(float(weights @ er), 6),
+            "expected_risk": None if cov is None else round(math.sqrt(float(weights @ cov @ weights)), 6),
+            "er_window": candidate["er_window"], "er_halflife": candidate["er_halflife"],
+            "er_observations": observations, "turnover": round(turnover, 6), "redundancy_score": None,
+            "optimizer_status": "insufficient_verified_outcomes" if er is None else (
+                "frozen_inner_validation" if frozen else "predeclared_parameters"),
+            "parameter_selection_cutoff": frozen["selected_at"] if frozen else None,
+            "optimizer_parameters": {k: v for k, v in candidate.items() if k != "model_weights"},
         }
-        allocations.append(alloc)
+        recommendation, improvement = ensemble_optimizer.review_allocation(
+            candidate, weights, er, cov, utility, previous, signal)
+        decision = {
+            "month": month, **timing,
+            "decision": recommendation,
+            "reason": "Chronological allocation threshold met." if recommendation == "REBALANCE" else (
+                "Elevated regime transition risk." if recommendation == "DEFENSIVE" else
+                "Verified sessions and sufficient realized outcomes are required." if improvement is None else
+                "Allocation change did not cross the review threshold."),
+            "previous_allocation": dict(zip(factors, map(float, previous))),
+            "recommended_allocation": dict(zip(factors, map(float, weights))),
+            "expected_utility_delta": improvement, "regime_confidence": signal["regime_confidence"],
+            "transition_risk": signal["transition_risk"], "supporting_news": top_news_for_month(articles, month),
+        }
+        effective = previous if recommendation == "RETAIN" else weights
+        allocation["applied_factor_weights"] = dict(zip(keys, map(float, effective)))
+        allocation["proposed_turnover"] = allocation["turnover"]
+        allocation["turnover"] = round(float(abs(effective - previous).sum()), 6)
+        allocation["applied_expected_return"] = None if er is None else round(float(effective @ er), 6)
+        allocation["applied_expected_risk"] = None if cov is None else round(math.sqrt(float(effective @ cov @ effective)), 6)
+        # Verified stock price, membership and action lineage is not available
+        # from these research inputs. Never turn a sleeve decision into orders.
+        decision["stock_execution_available"] = False
+        if status == "preview":
+            previews.append({"allocation": allocation, "decision": decision})
+            continue
+        allocations.append(allocation)
+        decisions.append(decision)
+        previous = effective.copy()
 
-        # Decision gate
-        prev_alloc_dict = {factors[i]: round(float(prev_weights[i]), 4) for i in range(4)}
-        rec_alloc_dict = {factors[i]: round(float(best_w[i]), 4) for i in range(4)}
-        util_delta = best_util
-
-        if util_delta > 0.02 and turnover > 0.15:
-            decision = "REBALANCE"
-            reason = f"Expected utility improvement {util_delta:.4f} exceeds threshold with turnover {turnover:.2%}"
-        elif (trans_risk > 0.6 or ns > 0.45) and regime_label in ("Bear / Stress", "High Volatility / Risk-Off", "Sideways / Neutral"):
-            decision = "DEFENSIVE"
-            reason = f"High transition/news risk ({trans_risk:.2f}, news stress {ns:.2f}) in {regime_label}"
-        elif turnover < 0.10:
-            decision = "RETAIN"
-            reason = f"Low turnover ({turnover:.2%}) - retaining previous allocation"
-        else:
-            decision = "RETAIN"
-            reason = f"Moderate changes, utility delta {util_delta:.4f}"
-
-        decisions.append({
-            "month": month,
-            "decision": decision,
-            "reason": reason,
-            "previous_allocation": prev_alloc_dict,
-            "recommended_allocation": rec_alloc_dict,
-            "expected_utility_delta": round(util_delta, 6),
-            "transition_risk": trans_risk,
-            "regime_confidence": regime_conf,
-            "news_sentiment": round(float(news.get("news_sentiment", 0.0)), 4),
-            "negative_news_ratio": round(float(news.get("negative_news_ratio", 0.0)), 4),
-            "risk_event_count": round(float(news.get("risk_event_count", 0.0)), 4),
-            "news_confidence": round(float(news.get("news_confidence", 0.0)), 4),
-            "news_stress_score": ns,
-            "supporting_news": top_news_for_month(news_articles, month)
-        })
-
-        prev_weights = best_w.copy()
-
+    assert_finalized_history("factor_allocations", allocations)
+    assert_finalized_history("allocation_decisions", decisions)
+    selected = frozen["candidate"] if frozen else ensemble_optimizer.FALLBACK
+    write_json("ensemble_optimizer", {
+        "method": "Chronologically frozen heuristic ensemble",
+        "selection_mode": "weighted_ensemble",
+        "selected_parameters": {k: v for k, v in selected.items() if k != "model_weights"},
+        "selected_model_weights": selected["model_weights"],
+        "component_definitions": ensemble_optimizer.MODEL_DEFINITIONS,
+        "candidate_count": len(ensemble_optimizer.CANDIDATES) if frozen else 0,
+        "selection": frozen,
+    })
+    write_json("monthly_decision_previews", previews)
+    write_json("decision_run_timing", {
+        "decision_generated_at": datetime.datetime.now(chronology.IST).isoformat(),
+        "information_as_of": RUN_AS_OF,
+        "input_sha256": {
+            name: hashlib.sha256(Path(path).read_bytes()).hexdigest() if path else None
+            for name, path in (
+                ("sqlite", INPUT_DB), ("trading_calendar", os.environ.get("PIPELINE_TRADING_CALENDAR")),
+                ("regime_features", os.environ.get("PIPELINE_VERIFIED_REGIME_FEATURES")),
+                ("holding_period_outcomes", os.environ.get("PIPELINE_VERIFIED_OUTCOMES")),
+                ("news_snapshot", NEWS_SNAPSHOT if NEWS_MODE in {"replayed", "fetched-live"} and NEWS_SNAPSHOT.exists() else None),
+            )
+        },
+    })
     write_json("factor_allocations", allocations)
-    write_csv("factor_allocations_monthly", allocations, ["month","regime_label","regime_confidence","transition_risk","momentum_weight","value_weight","quality_weight","low_volatility_weight","expected_return","expected_risk","turnover","redundancy_score","optimizer_status"])
-
+    write_csv("factor_allocations_monthly", allocations, ["month", "decision_status", "information_cutoff",
+              "execution_date", "regime_label", "momentum_weight", "value_weight", "quality_weight",
+              "low_volatility_weight", "expected_return", "expected_risk"])
     write_json("allocation_decisions", decisions)
-    write_csv("allocation_decisions_monthly", decisions, ["month","decision","reason","previous_allocation_json","recommended_allocation_json","expected_utility_delta","transition_risk","regime_confidence"])
-    print(f"[AllocationOptimizerAgent] Done. {len(allocations)} allocations, {len(decisions)} decisions.")
+    write_csv("allocation_decisions_monthly", decisions, ["month", "decision_status", "information_cutoff",
+              "execution_date", "decision", "reason", "transition_risk", "regime_confidence"])
     return allocations, decisions
 
-# ─── PortfolioTransitionAgent ───
+
 def portfolio_transition_agent(conn, baskets, allocations, regime_preds, excluded=frozenset()):
     print("[PortfolioTransitionAgent] Starting...")
     cursor = conn.cursor()
 
     # Price lookup
-    cursor.execute("SELECT month, symbol, sector, monthly_close AS close, monthly_close AS adjusted_close FROM stock_prices_monthly ORDER BY month, symbol")
+    cursor.execute("SELECT month, symbol, sector, monthly_close AS close FROM stock_prices_monthly ORDER BY month, symbol")
     cols = [d[0] for d in cursor.description]
     price_rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
     price_lookup = {}
@@ -1505,8 +1282,8 @@ def portfolio_transition_agent(conn, baskets, allocations, regime_preds, exclude
     for r in price_rows:
         sym = r.get("symbol")
         m = r["month"][:7]
-        close = r.get("adjusted_close") or r.get("close")
-        if sym and close and sym not in excluded:
+        close = r.get("close")
+        if sym and close:
             price_lookup[(sym, m)] = float(close)
 
     regime_lookup = {str(p["month"])[:7]: p for p in regime_preds}
@@ -1522,6 +1299,8 @@ def portfolio_transition_agent(conn, baskets, allocations, regime_preds, exclude
 
     for alloc in allocations:
         month = alloc["month"]
+        target_start = len(portfolio_targets)
+        trade_start = len(rebalance_trades)
         month_key = str(month)[:7]
         regime_label = alloc.get("regime_label", "Sideways / Neutral")
         regime_conf = alloc.get("regime_confidence", 0.5)
@@ -1546,14 +1325,13 @@ def portfolio_transition_agent(conn, baskets, allocations, regime_preds, exclude
         stock_scores: dict[str, float] = {}
         factor_map_sym: dict[str, list[str]] = {}
         for i, fname in enumerate(factors):
-            fw = alloc[fkeys[i]]
+            fw = alloc["applied_factor_weights"][fkeys[i].removesuffix("_weight")]
             basket = month_baskets.get(fname, [])
             if fw <= 0 or not basket:
                 continue
             raw = {
                 b["symbol"]: float(b["factor_score"] or 0.0)
                 for b in basket
-                if b["symbol"] not in excluded
             }
             if not raw:
                 continue
@@ -1674,6 +1452,10 @@ def portfolio_transition_agent(conn, baskets, allocations, regime_preds, exclude
                     "reason": "Removed from target portfolio"
                 })
 
+        timing = {key: alloc[key] for key in ("decision_status", "signal_date", "information_cutoff", "execution_date")}
+        for row in portfolio_targets[target_start:] + rebalance_trades[trade_start:]:
+            row.update(timing, stock_execution_available=False)
+
         # Update prev_portfolio
         prev_portfolio = {sym: info["weight"] for sym, info in stock_weights.items()}
 
@@ -1756,396 +1538,82 @@ def risk_diagnostics_agent(diagnostics, regime_preds):
     return diagnostics
 
 # ─── BacktestAgent ───
-def backtest_agent(conn, allocations, rebalance_trades, regime_preds, portfolio_targets=None):
-    print("[BacktestAgent] Starting...")
-    cursor = conn.cursor()
-
-    # Get benchmark (Nifty 200 or Nifty 50)
-    cursor.execute("SELECT month, monthly_close AS close FROM market_index_monthly WHERE index_name LIKE '%Nifty%' ORDER BY month")
-    cols = [d[0] for d in cursor.description]
-    bench_rows = cursor.fetchall()
-    if not bench_rows:
-        cursor.execute("SELECT month, monthly_close AS close FROM market_index_monthly ORDER BY month")
-        bench_rows = cursor.fetchall()
-
-    bench_prices = {}
-    bench_months = []
-    for r in bench_rows:
-        m = r[0][:7]
-        bench_months.append(m)
-        bench_prices[m] = float(r[1]) if r[1] else 0
-
-    # Factor returns for static allocation
-    factor_returns_map = {}
-    for alloc in allocations:
-        m = alloc["month"]
-        factor_returns_map[m] = {
-            "Momentum": alloc.get("momentum_weight", 0),
-            "Value": alloc.get("value_weight", 0),
-            "Quality": alloc.get("quality_weight", 0),
-            "Low Volatility": alloc.get("low_volatility_weight", 0)
-        }
-
-    # Get actual factor returns from factor_returns.json
-    fr_path = JSON_DIR / "factor_returns.json"
-    with open(fr_path) as f:
-        factor_returns = json.load(f)
-    fr_lookup = {str(fr["month"])[:7]: fr for fr in factor_returns}
-
-    regime_lookup = {str(p["month"])[:7]: p["regime_label"] for p in regime_preds}
-
-    # Backtest months
-    bt_months = sorted(set(str(alloc["month"])[:7] for alloc in allocations))
-    if not bt_months:
-        print("  WARNING: No months to backtest")
-        return [], []
-
-    # Strategy 1: Dynamic
-    dyn_values = [100.0]
-    dyn_returns = [0.0]
-    dyn_turnover = [0.0]
-
-    # Strategy 2: Static 25/25/25/25
-    static_w = {"momentum_return": 0.25, "value_return": 0.25, "quality_return": 0.25, "low_volatility_return": 0.25}
-    static_values = [100.0]
-    static_returns = [0.0]
-
-    # Strategy 3: Buy and hold benchmark
-    bench_values = [100.0]
-    bench_returns = [0.0]
-
-    # Strategy 4: equal-weight the investable universe, with no factor logic
-    # at all. This is the baseline the factor layer has to beat, and for a
-    # 189-name universe it is a hard one to beat: the Nifty 200 price index
-    # is cap-weighted and price-only, so comparing a small-cap-tilted factor
-    # book only against it flatters the strategy. Reporting the equal-weight
-    # number next to it is what makes the factor result interpretable rather
-    # than merely flattering.
-    ew_values = [100.0]
-    ew_returns = [0.0]
-    cursor.execute(
-        "SELECT month, AVG(monthly_return) FROM stock_prices_monthly "
-        "WHERE monthly_return IS NOT NULL GROUP BY month"
-    )
-    ew_by_month = {}
-    for m, r in cursor.fetchall():
-        if r is not None:
-            ew_by_month[str(m)[:7]] = float(r)
-
-    prev_dyn_w = [0.25, 0.25, 0.25, 0.25]
-
-    for i, month in enumerate(bt_months):
-        fr = fr_lookup.get(month, {})
-        if not fr:
+def backtest_agent(allocations, regime_preds):
+    """Evaluate all strategies on identical verified, held-out execution intervals."""
+    outcomes = verified_outcomes({row["month"]: row for row in regime_preds})
+    strategies = ("Dynamic Regime Factor Allocation", "Static 25/25/25/25",
+                  "Nifty 200 Buy & Hold", "Universe Equal-Weight")
+    keys = ensemble_optimizer.FACTOR_KEYS
+    points, summaries, evaluated = [], [], []
+    previous = np.full(4, 0.25)
+    prior_end = None
+    contiguous = True
+    for signal in allocations:
+        month = signal["month"]
+        if signal["optimizer_status"] != "frozen_inner_validation":
             continue
-
-        # Dynamic
-        alloc = next((a for a in allocations if str(a["month"])[:7] == month), None)
-        if alloc:
-            dyn_w = [alloc["momentum_weight"], alloc["value_weight"], alloc["quality_weight"], alloc["low_volatility_weight"]]
-            turnover = sum(abs(dyn_w[j] - prev_dyn_w[j]) for j in range(4))
-        else:
-            dyn_w = [0.25, 0.25, 0.25, 0.25]
-            turnover = 0
-
-        fr_vals = [
-            fr.get("momentum_return", 0) or 0.0,
-            fr.get("value_return", 0) or 0.0,
-            fr.get("quality_return", 0) or 0.0,
-            fr.get("low_volatility_return", 0) or 0.0,
-        ]
-        dyn_ret = sum(dyn_w[j] * fr_vals[j] for j in range(4)) - turnover * TX_COST
-        dyn_values.append(dyn_values[-1] * (1 + dyn_ret))
-        dyn_returns.append(dyn_ret)
-        dyn_turnover.append(turnover)
-        prev_dyn_w = dyn_w
-
-        # Static
-        static_ret = 0.25 * fr_vals[0] + 0.25 * fr_vals[1] + 0.25 * fr_vals[2] + 0.25 * fr_vals[3]
-        static_values.append(static_values[-1] * (1 + static_ret))
-        static_returns.append(static_ret)
-
-        # Benchmark
-        if i > 0 and month in bench_prices:
-            prev_m = bt_months[i-1] if i > 0 else None
-            prev_price = bench_prices.get(prev_m, 0) if prev_m else 0
-            curr_price = bench_prices.get(month, 0)
-            if prev_price > 0:
-                bench_ret = (curr_price - prev_price) / prev_price
-            else:
-                bench_ret = 0
-        else:
-            bench_ret = 0
-        bench_values.append(bench_values[-1] * (1 + bench_ret))
-        bench_returns.append(bench_ret)
-
-        # Equal-weight universe
-        ew_ret = ew_by_month.get(month)
-        if ew_ret is None:
-            ew_ret = 0.0
-        ew_values.append(ew_values[-1] * (1 + ew_ret))
-        ew_returns.append(ew_ret)
-
-    # Build portfolio points
-    bt_portfolio = []
-    strategies = [
-        ("Dynamic Regime Factor Allocation", dyn_values, dyn_returns),
-        ("Static 25/25/25/25", static_values, static_returns),
-        ("Nifty 200 Buy & Hold", bench_values, bench_returns),
-        ("Universe Equal-Weight", ew_values, ew_returns),
-    ]
-
-    # Authoritative stock-level strategy (spec sec 13).
-    #
-    # The three series above compound FACTOR returns, which is not a portfolio:
-    # it has no holdings, no position sizes, no overlap between sleeves and no
-    # cost of implementing it. This builds the return of the actual target
-    # book from real stock returns, net of traded turnover, and reports it
-    # alongside the factor view rather than replacing it, so the difference
-    # between the two is visible instead of hidden.
-    stock_rows = []
-    stock_summary = {}
-    if portfolio_targets:
-        cursor.execute("SELECT month, symbol, monthly_return FROM stock_prices_monthly")
-        returns_by_month: dict[str, dict[str, float]] = {}
-        for m, sym, r in cursor.fetchall():
-            if r is not None:
-                returns_by_month.setdefault(str(m)[:7], {})[sym] = float(r)
-        # Corporate-action guard, same bound as the factor layer.
-        flat = [
-            (m, sym, val)
-            for m, row in returns_by_month.items()
-            for sym, val in row.items()
-        ]
-        guarded, guard_fixes = price_sanity.winsorize_returns(flat)
-        if guard_fixes:
-            for m in list(returns_by_month):
-                for sym in list(returns_by_month[m]):
-                    key = (m, sym)
-                    if key in guarded:
-                        returns_by_month[m][sym] = guarded[key]
-
-        targets_by_month: dict[str, dict[str, float]] = {}
-        for t in portfolio_targets:
-            w = t.get("target_weight")
-            if w and w > 0:
-                targets_by_month.setdefault(str(t["month"])[:7], {})[t["symbol"]] = float(w)
-
-        cost = CostModel(bps=COST_BPS, label="base")
-        stock_rows = stock_level_returns(targets_by_month, returns_by_month, cost)
-        stock_summary = summarize(stock_rows)
-        stock_summary["cost_model"] = cost.describe()
-        stock_summary["method"] = "stock_level_target_weights_net_of_turnover"
-        if stock_rows:
-            stock_values = [100.0] + [r["portfolio_value"] for r in stock_rows]
-            stock_returns = [r["monthly_return"] for r in stock_rows]
-            print(
-                f"  Stock-level: CAGR {stock_summary.get('cagr', 0)*100:.2f}%  "
-                f"Sharpe {stock_summary.get('sharpe', 0):.2f}  "
-                f"maxDD {stock_summary.get('max_drawdown', 0)*100:.2f}%  "
-                f"avg holdings {stock_summary.get('avg_holdings', 0):.1f}  "
-                f"cost drag {stock_summary.get('total_cost', 0)*100:.2f}%"
-            )
-
-            # Sections 21-23: cost ladder, extended risk metrics, and
-            # confidence intervals on the headline numbers.
-            #
-            # Sharpe uses the measured Indian 10-year G-Sec yield rather than
-            # an assumed constant. macro_monthly carries it for every month of
-            # the backtest, so there was never a reason to guess -- and
-            # guessing 6.5% against a realised 7.24% mean overstated the
-            # result. The report records which basis produced the number.
-            rf_loaded = risk_free.load_series(str(INPUT_DB))
-            rf_aligned = risk_free.resolve(rf_loaded, [r["month"] for r in stock_rows])
-            rf_meta = risk_free.describe(rf_loaded, rf_aligned)
-
-            # The yield is a rate, not a return. Converting it to the return
-            # a bondholder actually earned adds the price effect of a rate
-            # move, which matters most in exactly the months that move a
-            # Sharpe: a risk-off rally lowers yields, so a holder earned more
-            # than the quoted rate, and measuring against the rate alone
-            # overstates the excess return precisely then.
-            _months_rf = [r["month"] for r in stock_rows]
-            _rates = rf_aligned["rates"]
-            _prev = None
-            rf_realised: dict[str, float] = {}
-            for _m in _months_rf:
-                _y = _rates.get(_m)
-                if _y is None or _prev is None:
-                    continue
-                rf_realised[_m] = risk_free.realised_bond_return(_prev, _y)
-                _prev = _y
-            if _prev is None and _rates:
-                _prev = _rates.get(_months_rf[0]) if _months_rf else None
-            report = performance_stats.full_report(
-                stock_rows, bench_prices,
-                rf_rates=rf_aligned["rates"], rf_meta=rf_meta,
-            )
-            if report:
-                report["cost_model"] = cost.describe()
-                write_json("backtest_performance_report", report)
-                ra = report.get("risk_adjusted", {})
-                vb = report.get("vs_benchmark", {})
-                mt = report.get("mean_return_test", {})
-                ci = report.get("confidence_intervals", {})
-                rf_blk = report["risk_free_assumption"]
-                if rf_blk.get("is_measured"):
-                    print(
-                        f"    Risk-free: MEASURED {rf_blk['instrument']}, mean "
-                        f"{(rf_blk.get('mean_annual') or 0) * 100:.2f}% over "
-                        f"{rf_blk.get('months_observed')} months, range "
-                        f"{(rf_blk.get('min_annual') or 0) * 100:.2f}-"
-                        f"{(rf_blk.get('max_annual') or 0) * 100:.2f}%"
-                    )
-                else:
-                    print(
-                        f"    Risk-free: ASSUMED constant "
-                        f"{rf_blk.get('annual', 0) * 100:.2f}% (no series found)"
-                    )
-                print(
-                    f"    Sharpe vs risk-free: {ra.get('sharpe_vs_rf', 0):.2f}"
-                    f"  (vs 0% rate: {ra.get('sharpe_vs_zero', 0):.2f})"
-                )
-                if vb:
-                    print(
-                        f"    vs NIFTY 200: beta {vb.get('beta', 0):.2f}  "
-                        f"alpha {vb.get('alpha_annual', 0)*100:.2f}%  "
-                        f"IR {vb.get('information_ratio', 0):.2f}  "
-                        f"TE {vb.get('tracking_error_annual', 0)*100:.1f}%"
-                    )
-                if mt:
-                    print(
-                        f"    Mean-return t (Newey-West) {mt.get('t_stat', 0):.2f}  "
-                        f"[{mt.get('lags', 0)} lags, AC1 {mt.get('lag1_autocorrelation', 0):+.2f}]"
-                    )
-                if "sharpe" in ci:
-                    s = ci["sharpe"]
-                    print(
-                        f"    CAGR 95% CI: "
-                        f"[{ci['cagr']['ci_low']*100:.2f}%, {ci['cagr']['ci_high']*100:.2f}%]"
-                    )
-                    print(
-                        f"    Sharpe 95% CI: "
-                        f"[{s['ci_low']:.2f}, {s['ci_high']:.2f}]"
-                    )
-
-            ladder = performance_stats.cost_scenario_table(
-                returns_by_month, targets_by_month, COST_SCENARIOS_BPS
-            )
-            if ladder:
-                base = next((r for r in ladder if r["bps"] == COST_BPS), None)
-                gross = next((r for r in ladder if r["bps"] == 0.0), None)
-                stress = ladder[-1]
-                write_json("backtest_cost_scenarios", {
-                    "scenarios": ladder,
-                    "base_bps": COST_BPS,
-                    "gross_cagr": gross["cagr"] if gross else None,
-                    "base_cagr": base["cagr"] if base else None,
-                    "stress_bps": stress["bps"],
-                    "stress_cagr": stress["cagr"],
-                    "cagr_lost_to_costs_pct": (
-                        round(((gross["cagr"] - stress["cagr"]) * 100), 2)
-                        if gross else None
-                    ),
-                    "interpretation": (
-                        "The book turns over roughly a quarter of its value a month, "
-                        "so each 10bps of cost assumption is worth about 0.27% of "
-                        "annual return. The gap between the 0bps and base rows is the "
-                        "gross edge; the gap between base and the stress row is how "
-                        "much of it execution can consume."
-                    ),
-                })
-                print(
-                    "    Cost ladder CAGR: "
-                    + "  ".join(f"{r['bps']:g}bps {r['cagr']*100:.2f}%" for r in ladder)
-                )
-
-    for sname, values, returns in strategies:
-        peak = values[0]
-        for i, v in enumerate(values):
-            if i == 0:
-                continue
-            month = bt_months[i-1] if i-1 < len(bt_months) else ""
-            peak = max(peak, v)
-            dd = (v - peak) / peak if peak > 0 else 0
-            regime = regime_lookup.get(month, "Sideways / Neutral")
-            turnover = dyn_turnover[i-1] if sname == "Dynamic Regime Factor Allocation" and i-1 < len(dyn_turnover) else 0
-            bt_portfolio.append({
-                "month": month,
-                "strategy_name": sname,
-                "portfolio_value": round(v, 2),
-                "monthly_return": round(returns[i], 6),
-                "drawdown": round(dd, 6),
-                "turnover": round(turnover, 4),
-                "regime_label": regime
-            })
-
-    write_json("backtest_portfolio", bt_portfolio)
-
-    # The stock-level book is emitted as its own series with its own month
-    # index. It starts one month after the factor-level series because a book
-    # formed at the close of month t is first evaluated in t+1, and it may be
-    # shorter when the final weight month has no following returns.
-    if stock_rows:
-        stock_points = []
-        for r in stock_rows:
-            stock_points.append({
-                "month": r["month"],
-                "strategy_name": "Stock-Level Constrained Portfolio",
-                "portfolio_value": round(r["portfolio_value"], 2),
-                "monthly_return": round(r["monthly_return"], 6),
-                "drawdown": round(r["drawdown"], 6),
-                "turnover": round(r["turnover"], 4),
-                "gross_return": round(r["gross_return"], 6),
-                "cost": round(r["cost"], 6),
-                "holdings": r["holdings"],
-                "regime_label": regime_lookup.get(r["month"], "Sideways / Neutral"),
-            })
-        write_json("backtest_portfolio", bt_portfolio + stock_points)
-
-    # Summary
-    summaries = []
-    for sname, values, returns in strategies:
-        rets = returns[1:]
-        if not rets:
+        outcome = outcomes.get(month, {})
+        required = [k + "_return" for k in keys] + [
+            "nifty_200_return", "universe_equal_weight_return", "universe_equal_weight_turnover"]
+        weights = np.array([signal["applied_factor_weights"][k] for k in keys])
+        turnover = float(abs(weights - previous).sum())
+        previous = weights
+        if not all(regime_model.finite(outcome.get(k)) for k in required):
             continue
-        total_ret = (values[-1] / values[0] - 1) if values[0] > 0 else 0
-        years = len(rets) / 12
-        cagr = ((values[-1] / values[0]) ** (1/years) - 1) if years > 0 and values[0] > 0 else 0
-        vol = float(np.std(rets) * math.sqrt(12)) if len(rets) > 1 else 0
-        sharpe = (float(np.mean(rets)) * 12) / vol if vol > 0 else 0
-        max_dd = min(0, min((values[i] - max(values[:i+1])) / max(values[:i+1]) for i in range(1, len(values)))) if len(values) > 1 else 0
-        calmar = cagr / abs(max_dd) if max_dd != 0 else 0
-        avg_to = float(np.mean(dyn_turnover)) if sname == "Dynamic Regime Factor Allocation" else 0
-        best = max(rets) if rets else 0
-        worst = min(rets) if rets else 0
-
-        summaries.append({
-            "strategy_name": sname,
-            "cagr": round(cagr, 4),
-            "total_return": round(total_ret, 4),
-            "annual_volatility": round(vol, 4),
-            "sharpe": round(sharpe, 4),
-            "max_drawdown": round(max_dd, 4),
-            "calmar": round(calmar, 4),
-            "avg_turnover": round(avg_to, 4),
-            "best_month": round(best, 6),
-            "worst_month": round(worst, 6)
-        })
-
+        if prior_end is not None and prior_end != outcome["execution_date"]:
+            contiguous = False
+        prior_end = outcome["return_end_date"]
+        sleeve_returns = np.array([outcome[k + "_return"] for k in keys])
+        # Factor sleeves use the same 20 bps per side on sleeve reallocation;
+        # benchmark turnover is supplied by the verified universe series.
+        returns = [float(weights @ sleeve_returns) - turnover * TX_COST,
+                   float(sleeve_returns.mean()), outcome["nifty_200_return"],
+                   outcome["universe_equal_weight_return"] - outcome["universe_equal_weight_turnover"] * TX_COST]
+        evaluated.append((signal, outcome, returns, turnover))
+    for index, name in enumerate(strategies):
+        values = [100.0]
+        returns = []
+        for signal, outcome, realized, turnover in evaluated:
+            ret = realized[index]
+            returns.append(ret)
+            values.append(values[-1] * (1 + ret))
+            points.append({
+                "month": chronology.month_after(signal["month"]), "signal_month": signal["month"],
+                "strategy_name": name, "monthly_return": ret,
+                "execution_date": outcome["execution_date"], "return_end_date": outcome["return_end_date"],
+                "outcome_available_at": outcome["outcome_available_at"],
+                "portfolio_value": values[-1] if contiguous else None,
+                "path_availability": {"reason": None if contiguous else "incomplete_return_path"},
+                "drawdown": values[-1] / max(values) - 1 if contiguous else None,
+                "turnover": turnover if index == 0 else (outcome["universe_equal_weight_turnover"] if index == 3 else 0),
+                "regime_label": signal["regime_label"],
+            })
+        if returns:
+            vol = float(np.std(returns, ddof=1)) * math.sqrt(12) if len(returns) > 1 else None
+            growth = values[-1] / 100
+            cagr = growth ** (12 / len(returns)) - 1 if contiguous and growth > 0 else None
+            drawdown = min(v / max(values[:i + 1]) - 1 for i, v in enumerate(values)) if contiguous else None
+            summaries.append({
+                "strategy_name": name, "months": len(returns), "cagr": cagr,
+                "performance_availability": {"reason": None if contiguous else "incomplete_return_path"},
+                "statistics_scope": "continuous_path" if contiguous else "evaluated_periods_only",
+                "total_return": growth - 1 if contiguous else None, "annual_volatility": vol,
+                "sharpe": float(np.mean(returns)) * 12 / vol if vol else None,
+                "max_drawdown": drawdown, "calmar": cagr / abs(drawdown) if cagr is not None and drawdown else None,
+                "avg_turnover": float(np.mean([point["turnover"] for point in points if point["strategy_name"] == name])),
+                "best_month": max(returns), "worst_month": min(returns),
+            })
+    write_json("backtest_portfolio", points)
     write_json("backtest_summary", summaries)
-    # The stock-level book is the authoritative implementation result; the
-    # factor-level series above is retained for comparison and attribution.
-    if stock_rows:
-        write_json("backtest_stock_level", stock_rows)
-    if stock_summary:
-        write_json("backtest_stock_level_summary", stock_summary)
-    write_csv("backtest_portfolio_monthly", bt_portfolio, ["month","strategy_name","portfolio_value","monthly_return","drawdown","turnover","regime_label"])
-    write_csv("backtest_summary", summaries, ["strategy_name","cagr","total_return","annual_volatility","sharpe","max_drawdown","calmar","avg_turnover","best_month","worst_month"])
-    print(f"[BacktestAgent] Done. {len(bt_portfolio)} points, {len(summaries)} summaries.")
-    return bt_portfolio, summaries
+    write_json("backtest_chronological_coverage", {
+        "available": bool(evaluated), "common_outer_periods": len(evaluated),
+        "continuous": bool(evaluated) and contiguous,
+        "reason": None if evaluated else "No common verified outer holding-period outcomes",
+        "stock_level": "Committed baseline only; verified stock-level reproduction is outside Phase 1",
+    })
+    return points, summaries
 
-# ─── ChartSignalAgent ───
+
 def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
                        news_features=None, allocations=None, regime_preds=None,
                        diagnostics=None, portfolio_targets=None, decisions=None):
@@ -2155,7 +1623,7 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
     # Build signal events for charts
     signal_events = []
     for t in rebalance_trades:
-        if t["signal_type"] == "HOLD":
+        if t["signal_type"] == "HOLD" or not t.get("signal_date"):
             continue
         # Find factor score
         fs = 0
@@ -2165,7 +1633,9 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
                 break
 
         signal_events.append({
-            "date": t["month"] + "-01",
+            "date": t["signal_date"],
+            "execution_date": t["execution_date"],
+            "stock_execution_available": False,
             "month": t["month"],
             "symbol": t["symbol"],
             "signal_type": t["signal_type"],
@@ -2184,24 +1654,7 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
     write_json("stock_signal_events", signal_events)
     write_csv("stock_signal_events", signal_events, ["date","month","symbol","signal_type","signal_price","old_weight","new_weight","weight_change","regime","regime_confidence","transition_risk","primary_factor","factor_score","reason"])
 
-    # Also export stock prices for charting
-    cursor.execute("SELECT month, symbol, monthly_close AS open, monthly_close AS high, monthly_close AS low, monthly_close AS close, monthly_close AS adjusted_close, monthly_volume AS volume FROM stock_prices_monthly ORDER BY month, symbol")
-    cols = [d[0] for d in cursor.description]
-    prices = []
-    for r in cursor.fetchall():
-        d = dict(zip(cols, r))
-        if d.get("symbol") and d["symbol"] not in excluded:
-            prices.append({
-                "month": d["month"][:7] if d.get("month") else "",
-                "symbol": d["symbol"],
-                "open": safe_float(d.get("open")),
-                "high": safe_float(d.get("high")),
-                "low": safe_float(d.get("low")),
-                "close": safe_float(d.get("close")),
-                "adjusted_close": safe_float(d.get("adjusted_close")),
-                "volume": safe_float(d.get("volume"))
-            })
-    write_json("stock_prices", prices)
+    prices = market_observations.export_prices(conn, write_json, RUN_AS_OF)
 
     # Market index
     #
@@ -2316,33 +1769,12 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
         row["india_vix"] = safe_float(vix_by_month.get(row["month"]))
     write_json("macro_monthly", macro)
 
-    # Sector index
-    try:
-        cursor.execute(
-            "SELECT month, index_name, monthly_close AS close, "
-            "monthly_return AS return, monthly_pe AS pe, monthly_pb AS pb, "
-            "monthly_div_yield AS div_yield, monthly_volatility AS volatility "
-            "FROM sector_index_monthly ORDER BY month"
-        )
-        sec_cols = [d[0] for d in cursor.description]
-        sector = []
-        for r in cursor.fetchall():
-            d = dict(zip(sec_cols, r))
-            sector.append({
-                "month": d.get("month","")[:7] if d.get("month") else "",
-                "index_name": d.get("index_name",""),
-                "close": safe_float(d.get("close")),
-                "return": safe_float(d.get("return")),
-                "pe": safe_float(d.get("pe")),
-                "pb": safe_float(d.get("pb")),
-                "div_yield": safe_float(d.get("div_yield")),
-                "volatility": safe_float(d.get("volatility")),
-            })
-        write_json("sector_index", sector)
-    except Exception:
-        write_json("sector_index", [])
+    market_observations.export_sector(conn, write_json)
 
-    # News features: merge the stored history with the live figures.
+    write_json("research_news_availability", {"used_in_historical_backtest": False,
+               "reason": "Historical publication and archive availability are unverified."})
+
+    # News display: merge unverified historical context with recent figures.
     #
     # This used to re-read `news_features_monthly` and write the result over
     # `news_features.json`, which the news agent had just written correctly.
@@ -2365,6 +1797,7 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
                 "article_count": safe_float(_c),
                 "risk_event_count": safe_float(_r),
                 "news_confidence": safe_float(_cf),
+                "historical_availability_verified": False,
             }
         live = {str(r.get("month", ""))[:7]: r for r in (news_features or [])}
         news = []
@@ -2387,15 +1820,13 @@ def chart_signal_agent(conn, rebalance_trades, baskets, excluded=frozenset(),
     # every earlier node has just produced: the persisted per-sleeve expected
     # returns, the regime posteriors, the target book, and the factor returns
     # that supply the realised outcome.
-    _emit_forward_outlook(conn, allocations, regime_preds, diagnostics,
-                          portfolio_targets, decisions)
+    _emit_forward_outlook(allocations, regime_preds, portfolio_targets, decisions)
 
     print(f"[ChartSignalAgent] Done. {len(signal_events)} signals, {len(prices)} price points.")
     return signal_events
 
 
-def _emit_forward_outlook(conn, allocations, regime_preds, diagnostics,
-                          portfolio_targets, decisions):
+def _emit_forward_outlook(allocations, regime_preds, portfolio_targets, decisions):
     """Write `forward_outlook.json`: the T+1 view plus the accuracy record.
 
     The accuracy record is the part that matters. A forecast published without
@@ -2404,22 +1835,11 @@ def _emit_forward_outlook(conn, allocations, regime_preds, diagnostics,
     """
     alloc_by_month = {str(a.get("month"))[:7]: a for a in (allocations or [])}
     regime_by_month = {str(r.get("month"))[:7]: r for r in (regime_preds or [])}
-    diag_by_month = {str(d.get("month"))[:7]: d for d in (diagnostics or [])}
     dec_by_month = {str(d.get("month"))[:7]: d for d in (decisions or [])}
 
-    # Realised outcomes: the factor returns the pipeline computed, keyed by the
-    # month they were earned in. This is the comparison target and is never an
-    # input to a forecast.
-    realised: dict[str, dict] = {}
-    fr_path = JSON_DIR / "factor_returns.json"
-    try:
-        if fr_path.exists():
-            for fr in json.load(open(fr_path, encoding="utf-8")):
-                m = str(fr.get("month"))[:7]
-                if m:
-                    realised[m] = fr
-    except Exception as exc:
-        print(f"  Forward outlook: could not read factor returns: {exc}")
+    # The forecast scorer joins on signal month. Execution and outcome
+    # availability are verified independently of the bucket label.
+    realised = verified_outcomes(regime_by_month)
 
     targets_by_month: dict[str, dict] = {}
     for t in (portfolio_targets or []):
@@ -2432,41 +1852,37 @@ def _emit_forward_outlook(conn, allocations, regime_preds, diagnostics,
             "factor_sources": t.get("factor_sources"),
         }
 
-    # Attach the realised portfolio return to each scored month so the
-    # direction of the headline forecast can be checked as well as the sleeves.
-    for m, fr in realised.items():
-        got = fr.get("portfolio_return")
-        if got is None:
-            a = alloc_by_month.get(m)
-            if a:
-                got = a.get("realised_portfolio_return")
-        fr["portfolio_return"] = got
-
     forecasts = []
     for m in sorted(alloc_by_month):
         a = alloc_by_month[m]
         # A warm-up month has no regime posterior and no usable expected
         # return, so there is nothing to forecast. It is skipped rather than
         # published as a flat 0.0 that would read as a genuine prediction.
-        if a.get("er_momentum") is None and a.get("expected_return") is None:
+        if a.get("decision_status") != "finalized" or a.get("expected_return") is None:
             continue
-        if regime_by_month.get(m, {}).get("is_warmup"):
-            continue
-        merged = dict(a)
+        applied = a["applied_factor_weights"]
+        merged = {**a, **{key + "_weight": weight for key, weight in applied.items()},
+                  "expected_return": a["applied_expected_return"], "expected_risk": a["applied_expected_risk"]}
+        outcome = realised.get(m)
+        if outcome and all(regime_model.finite(outcome.get(key + "_return")) for key in applied):
+            outcome["portfolio_return"] = sum(weight * outcome[key + "_return"] for key, weight in applied.items())
         d = dec_by_month.get(m)
         if d and d.get("decision"):
             merged["decision"] = d.get("decision")
-        forecasts.append(forward_outlook.build_forecast(
-            merged,
-            regime_by_month.get(m, {}),
-            diag_by_month.get(m, {}),
-            targets_by_month.get(m),
-        ))
+        forecast = forward_outlook.build_forecast(merged, ensemble_optimizer.eligible_regime(regime_by_month.get(m, {})),
+                                                 {}, targets_by_month.get(m))
+        if forecast:
+            forecast.update(horizon="Execution open to next execution open",
+                            signal_date=a["signal_date"], information_cutoff=a["information_cutoff"],
+                            execution_date=a["execution_date"], return_measurement=a["return_measurement"])
+            forecasts.append(forecast)
 
     scored = forward_outlook.score_forecasts(forecasts, realised)
 
     latest = forecasts[-1] if forecasts else None
     payload = {
+        "available": bool(forecasts),
+        "unavailable_reason": None if forecasts else "No finalized signals with sufficient verified outcomes",
         "generated_for": (latest or {}).get("month"),
         "latest_forecast": latest,
         "forecast_history": forecasts,
@@ -2529,7 +1945,7 @@ def explanation_agent(validation_report, regime_preds, baskets, factor_returns, 
     report.append(f"- Factor return months: {len(factor_returns)}\n")
     report.append("\n## Allocation Optimizer\n")
     report.append("- Method: Grid search in 5% increments\n")
-    report.append("- Objective: maximize w'u - eta * w'Sigma*w - lambda * turnover - rho * redundancy\n")
+    report.append("- Objective: expected return / volatility, penalized for turnover and concentration\n")
     report.append("- Constraints: weights sum to 1, weights >= 0, max weight <= 0.50\n")
     report.append(f"- Allocations generated: {len(allocations)}\n")
     report.append(f"- Decisions: {len(decisions)}\n")
@@ -2566,30 +1982,33 @@ def explanation_agent(validation_report, regime_preds, baskets, factor_returns, 
     report.append("- Transaction costs are symmetric and fixed\n")
 
     report_text = "".join(report)
-    with open(PROJECT_DIR / "model_run_report.md", "w") as f:
+    with open(RUN_DIR / "model_run_report.md", "w") as f:
         f.write(report_text)
     print("[ExplanationAgent] Done. Report written to model_run_report.md")
     return report_text
 
 # ─── Main ───
+def validate_replay_destination():
+    if os.environ.get("PIPELINE_AS_OF") and RUN_DIR.resolve() == PROJECT_DIR.resolve():
+        raise ValueError("Set PIPELINE_OUTPUT_DIR to a scratch directory for a frozen replay")
+
+
 def main():
+    validate_replay_destination()
     run_started = datetime.datetime.now(datetime.timezone.utc)
     print("=" * 60)
     print("Indian Regime/Factor/Portfolio Intelligence Pipeline")
     print("=" * 60)
 
     if not INPUT_DB.exists():
-        print(f"ERROR: Input database not found at {INPUT_DB}")
-        print(f"Please place processed_financial_data.sqlite in {INPUT_DB.parent}/")
-        sys_exit_code = 1
-        return
+        raise FileNotFoundError(f"Input database not found at {INPUT_DB}")
 
     # Announce data currency before doing any work, not after. A pipeline that
     # quietly computes on four-day-old prices and prints a confident summary is
     # the failure mode worth being loud about, and the reader cannot tell from
     # the numbers alone.
     try:
-        freshness = data_freshness.assess(str(INPUT_DB))
+        freshness = data_freshness.assess(str(INPUT_DB), datetime.datetime.fromisoformat(RUN_AS_OF))
         print(data_freshness.format_report(freshness))
         if freshness.get("status") == "stale":
             print(
@@ -2601,24 +2020,10 @@ def main():
     except Exception as exc:
         print(f"  WARNING: data freshness check could not run: {exc}")
 
-    conn = sqlite3.connect(str(INPUT_DB))
+    conn = sqlite3.connect(INPUT_DB.resolve().as_uri() + "?mode=ro", uri=True)
 
     # Node 0: RSSNewsAgent
     news_articles, news_features = rss_news_agent()
-
-    # The live feed covers about a week. `news_features_monthly` already holds
-    # 56 months inside the backtest window, collected upstream and then never
-    # read, because the pipeline built its news view from the fetch alone.
-    # Merging them takes news coverage from a handful of months to most of the
-    # window. Live wins for shared months; every row keeps its own confidence
-    # weight, so a month backed by one article stays discounted against one
-    # backed by several hundred.
-    _hist = news_history.load_historical(str(INPUT_DB))
-    news_features, _merge = news_history.merge(news_features, _hist)
-    print(
-        f"  News: {_merge['total_months']} months "
-        f"({_merge['live_months']} live, {_merge['historical_months']} from database)"
-    )
 
     # Node 1: DataValidationAgent
     validation_report, symbols, excluded, survivorship = data_validation_agent(conn)
@@ -2644,7 +2049,7 @@ def main():
     risk_diagnostics_agent(diagnostics, regime_preds)
 
     # Node 8: BacktestAgent
-    bt_portfolio, bt_summary = backtest_agent(conn, allocations, rebalance_trades, regime_preds, portfolio_targets=portfolio_targets)
+    bt_portfolio, bt_summary = backtest_agent(allocations, regime_preds)
 
     # Node 9: ChartSignalAgent
     # Also emits the forward outlook, which needs the optimiser's persisted
@@ -2683,7 +2088,7 @@ def main():
                    - run_started).total_seconds()
         manifest = experiment_manifest.build_manifest(
             str(INPUT_DB), str(SCRIPT_DIR), str(JSON_DIR), run_started, runtime,
-            news_mode=NEWS_MODE,
+            news_mode=NEWS_MODE, news_snapshot_path=str(NEWS_SNAPSHOT),
         )
         write_json("experiment_manifest", manifest)
         cs = manifest["caveat_summary"]
@@ -2693,15 +2098,13 @@ def main():
               f"{cs['high']} high / {cs['medium']} medium / {cs['low']} low caveats  "
               f"runtime {runtime:.1f}s")
     except Exception as exc:
-        # A manifest failure must never invalidate a run that produced valid
-        # results, but it must be loud.
-        print(f"[Manifest] WARNING: could not write experiment manifest: {exc}")
+        raise RuntimeError("Required experiment manifest could not be written") from exc
 
     print("\n" + "=" * 60)
     print("Pipeline complete!")
     print(f"  JSON outputs: {JSON_DIR}")
     print(f"  CSV outputs: {CSV_DIR}")
-    print(f"  Report: {PROJECT_DIR / 'model_run_report.md'}")
+    print(f"  Report: {RUN_DIR / 'model_run_report.md'}")
     print("=" * 60)
 
 if __name__ == "__main__":

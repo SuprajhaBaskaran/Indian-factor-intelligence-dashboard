@@ -738,17 +738,17 @@ function CoverageCard({ audit }: { audit: FundamentalCoverageAudit }) {
   );
 }
 
-const FRESHNESS_STYLE: Record<
+const FRESHNESS_STYLE: Partial<Record<
   DataFreshness["status"],
   { label: string; wrapper: string; dot: string }
-> = {
-  current: {
-    label: "Data is current",
+>> = {
+  fresh: {
+    label: "Fresh at the snapshot cutoff",
     wrapper: "border-emerald-300 bg-emerald-50",
     dot: "bg-emerald-500",
   },
-  degraded: {
-    label: "Data is behind",
+  delayed: {
+    label: "Observed data is delayed",
     wrapper: "border-amber-300 bg-amber-50",
     dot: "bg-amber-500",
   },
@@ -779,7 +779,7 @@ const FRESHNESS_STYLE: Record<
  * rendered numbers would tell you so.
  */
 function FreshnessBanner({ freshness }: { freshness: DataFreshness }) {
-  const style = FRESHNESS_STYLE[freshness.status] ?? FRESHNESS_STYLE.unknown;
+  const style = FRESHNESS_STYLE[freshness.status] ?? { label: "Freshness unverified or unavailable", wrapper: "border-slate-300 bg-slate-50", dot: "bg-slate-400" };
   const problems = freshness.issues.filter((i) => i.severity !== "ok");
   const behind = freshness.eod.trading_days_behind;
 
@@ -791,7 +791,7 @@ function FreshnessBanner({ freshness }: { freshness: DataFreshness }) {
           {style.label}
         </h2>
         <span className="text-xs text-slate-600">
-          checked {new Date(freshness.checked_at).toLocaleString()}
+          checked {freshness.as_of ?? freshness.checked_at ?? "unavailable"}
         </span>
       </div>
 
@@ -799,21 +799,21 @@ function FreshnessBanner({ freshness }: { freshness: DataFreshness }) {
         <StatCard
           label="Latest close in DB"
           value={freshness.eod.latest_date ?? "none"}
-          subvalue={`${freshness.eod.rows.toLocaleString()} daily rows`}
+          subvalue={`${(freshness.eod.rows ?? 0).toLocaleString()} daily rows`}
           color={behind && behind > 1 ? "amber" : "slate"}
         />
         <StatCard
           label="Expected"
-          value={freshness.expected_eod_date}
-          subvalue="last trading day by now"
+          value={freshness.eod.expected_date ?? "Unavailable"}
+          subvalue={freshness.calendar_verification ?? "Calendar unverified"}
           color="slate"
         />
         <StatCard
           label="Trading days behind"
-          value={behind === null ? "?" : String(behind)}
+          value={behind == null ? "Unavailable" : String(behind)}
           subvalue={behind === 1 ? "refresh may not have run" : "missed runs"}
           color={
-            behind === null || behind === 0
+            behind == null ? "slate" : behind === 0 && freshness.status === "fresh"
               ? "green"
               : behind === 1
                 ? "amber"
@@ -822,7 +822,7 @@ function FreshnessBanner({ freshness }: { freshness: DataFreshness }) {
         />
         <StatCard
           label="Month label"
-          value={(freshness.newest_month_label ?? "—").slice(0, 7)}
+          value={(freshness.monthly.stock_prices_monthly?.bucket ?? freshness.newest_month_label ?? "—").slice(0, 7)}
           subvalue="bucket, not a date reached"
           color="slate"
         />

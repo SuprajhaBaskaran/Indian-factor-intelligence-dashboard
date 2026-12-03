@@ -1,24 +1,31 @@
 import { Badge, Card, Table } from "@/components/UI";
-import { getEodRefreshStatus, getLangGraphRunReport } from "@/lib/data";
+import { getEodRefreshStatus, getLangGraphRunReport, getSnapshotStatus } from "@/lib/data";
 import { assessDailyRisk } from "@/lib/product";
 import type { EodRefreshStatus } from "@/types";
 
 type EodRefreshStatusWithAttempts = EodRefreshStatus & {
+  last_successful_session?: string | null;
   last_attempted_date?: string | null;
   last_attempted_status?: string | null;
   last_attempted_message?: string | null;
 };
 
 export function AdminStatusPage() {
+  const snapshot = getSnapshotStatus();
   const eod = getEodRefreshStatus();
   const eodMeta = eod as EodRefreshStatusWithAttempts;
   const report = getLangGraphRunReport();
   const risk = assessDailyRisk();
 
   const rows = [
-    { item: "EOD refresh status", value: eod.status || "not loaded" },
+    { item: "Snapshot generation", value: snapshot?.manifest.generation_id ?? "Historical baseline" },
+    { item: "Generated at", value: snapshot?.manifest.generated_at ?? "—" },
+    { item: "Published at", value: snapshot?.publishedAt ?? "—" },
+    { item: "Information cutoff", value: snapshot?.manifest.information_cutoff ?? "—" },
+    { item: "Recorded refresh attempt", value: eod.status || "not loaded" },
     { item: "Requested date", value: eod.requested_date || "—" },
     { item: "Resolved EOD date", value: eod.resolved_date || "—" },
+    { item: "Last successful session", value: eodMeta.last_successful_session ?? (eod.status === "ok" ? eod.resolved_date : null) ?? "—" },
     { item: "Stock rows", value: String(eod.stock_rows || 0) },
     { item: "Index rows", value: String(eod.index_rows || 0) },
     { item: "Started at", value: eod.started_at || "—" },
@@ -33,7 +40,7 @@ export function AdminStatusPage() {
       <div>
         <h2 className="text-xl font-bold text-slate-900">Admin Status</h2>
         <p className="mt-1 text-sm text-slate-500">
-          Pipeline status for local data snapshots. Vercel cron wiring comes at deployment time.
+          Publication, source observations and component readiness.
         </p>
       </div>
 
@@ -45,6 +52,14 @@ export function AdminStatusPage() {
         <Badge color={risk.status === "Normal" ? "green" : "amber"}>Risk {risk.status}</Badge>
       </div>
 
+      {snapshot && <Card title="Component readiness">
+        <Table columns={[{ key: "component", label: "Component" }, { key: "status", label: "Status" },
+          { key: "date", label: "Observation" }, { key: "reason", label: "Limitations" }]}
+          data={Object.entries(snapshot.manifest.readiness).map(([component, state]) => ({
+            component: component.replaceAll("_", " "), status: state.status,
+            date: state.observation_date ?? "—", reason: state.reason_codes.join(", ") || "—",
+          }))} />
+      </Card>}
       <Card title="Pipeline Snapshot" subtitle={eod.message}>
         <Table
           maxHeight="420px"

@@ -17,6 +17,7 @@ and for which reason, does.
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 #: Metrics the factor engine consumes. A symbol needs at least one of these in
 #: at least one month to be measurable at all.
@@ -44,7 +45,7 @@ def analyse(db_path: str, months: list[str] | None = None) -> dict:
         return {"available": False, "symbols": [], "summary": {}}
 
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return {"available": False, "error": str(exc), "symbols": []}
 
