@@ -26,4 +26,4 @@ scipy>=1.11
 
 scikit-learn>=1.4
 feedparser>=6.0
-langgraph>=0.2
+langgraph>=1.2.12
