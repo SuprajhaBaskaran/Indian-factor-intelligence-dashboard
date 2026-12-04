@@ -130,11 +130,12 @@ const SIZE_TONE: Record<SizeBand, string> = {
   "Top 50": "bg-indigo-50 text-indigo-700 ring-indigo-200",
   "Top 100": "bg-sky-50 text-sky-700 ring-sky-200",
   Mid: "bg-amber-50 text-amber-700 ring-amber-200",
+  Small: "bg-rose-50 text-rose-700 ring-rose-200",
 };
 
 /** Company-size tag: Top 50 / Top 100 (large caps) or Mid (Nifty 200 mid caps). */
 export function SizeTag({ symbol, className = "" }: { symbol: string; className?: string }) {
   const band = sizeBand(symbol);
-  return <span title={band === "Mid" ? "Mid-sized company (Nifty 200, outside the top 100)" : `Large company (Nifty ${band === "Top 50" ? "50" : "100"})`}
+  return <span title={band === "Small" ? "Smaller company (Nifty 500, outside the top 250)" : band === "Mid" ? "Mid-sized company (Nifty Midcap 150)" : `Large company (Nifty ${band === "Top 50" ? "50" : "100"})`}
     className={`inline-flex shrink-0 items-center rounded px-1.5 py-px text-[10px] font-semibold ring-1 ring-inset ${SIZE_TONE[band]} ${className}`}>{band}</span>;
 }
