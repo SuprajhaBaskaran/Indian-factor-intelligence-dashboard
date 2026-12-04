@@ -6,7 +6,8 @@ import { useNifty500Model } from "@/lib/nifty500";
 import { RESEARCH_FEE } from "@/lib/holdingsResearch";
 import type { RiskPreference } from "@/lib/portfolioInputs";
 import { buildStarterPlan, starterProfiles } from "@/lib/starterPlan";
-import { SizeTag } from "@/components/Pro";
+import { GuardrailNotice, SizeTag } from "@/components/Pro";
+import { useGuardrails } from "@/lib/guardrails";
 import { SIZE_SCOPES, useSizeScope } from "@/lib/sizeBands";
 
 const inr = (n: number, digits = 0) =>
@@ -19,7 +20,8 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
   const [scope] = useSizeScope();
   const n500 = useNifty500Model(scope === "500");
   const waiting = scope === "500" && !n500;
-  const plan = useMemo(() => waiting ? null : buildStarterPlan(cash, preference, scope), [cash, preference, scope, waiting]);
+  const guardrails = useGuardrails();
+  const plan = useMemo(() => waiting ? null : buildStarterPlan(cash, preference, scope, guardrails), [cash, preference, scope, waiting, guardrails]);
   const scopeLabel = SIZE_SCOPES.find((o) => o.value === scope)!.label.toLowerCase();
   // Not memoised: the Nifty 500 names arrive with the extension after first render.
   const names = new Map([
@@ -30,6 +32,12 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
 
   if (waiting && cash > 0) return <Card title="Your starter plan"><p className="text-sm text-slate-600">Loading the Nifty 500 model…</p></Card>;
   if (!(cash > 0)) return <Card title="Your starter plan"><p className="text-sm text-slate-600">Enter the amount you want to invest to see which stocks to buy, how many shares and when.</p></Card>;
+  if (guardrails.paused) return (
+    <Card title="Your starter plan">
+      <p className="text-sm text-slate-600">New buys are paused in your guardrails, so no starter plan is built.</p>
+      <a href="/guardrails" className="mt-3 inline-block text-sm font-semibold text-brand-700 hover:underline">Open Guardrails to resume</a>
+    </Card>
+  );
   if (!plan || !plan.rows.length) return (
     <Card title="Your starter plan">
       <p className="text-sm text-slate-600">{cash < 5000
@@ -70,6 +78,7 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
       </div>
 
       <div className="space-y-5 p-5">
+        <GuardrailNotice guardrails={guardrails} />
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Metric label={multi ? "Buy now" : "Invest now"} value={inr(stage1.amount)} detail={`${stage1.shares} shares across ${plan.rows.filter((r) => r.stages[0] > 0).length} stocks`} />
           <Metric label="Total planned" value={inr(plan.invested)} detail={multi ? `over ${plan.stages.length} buys` : "in one go"} />

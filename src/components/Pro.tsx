@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 
 import { pctText, toneClass, num, shortDate } from "@/lib/format";
 import { sizeBand, type SizeBand } from "@/lib/sizeBands";
+import type { Guardrails } from "@/lib/guardrails";
 
 export function Change({ value, digits = 2, className = "", chip = false }: { value: number | null | undefined; digits?: number; className?: string; chip?: boolean }) {
   if (chip) {
@@ -138,4 +139,23 @@ export function SizeTag({ symbol, className = "" }: { symbol: string; className?
   const band = sizeBand(symbol);
   return <span title={band === "Small" ? "Smaller company (Nifty 500, outside the top 250)" : band === "Mid" ? "Mid-sized company (Nifty Midcap 150)" : `Large company (Nifty ${band === "Top 50" ? "50" : "100"})`}
     className={`inline-flex shrink-0 items-center rounded px-1.5 py-px text-[10px] font-semibold ring-1 ring-inset ${SIZE_TONE[band]} ${className}`}>{band}</span>;
+}
+
+/** One-line reminder on plans that the user's own guardrails are in force. */
+export function GuardrailNotice({ guardrails, className = "" }: { guardrails: Guardrails; className?: string }) {
+  const parts = [
+    guardrails.paused && "new buys paused",
+    guardrails.maxStock !== null && `max ${(guardrails.maxStock * 100).toFixed(1)}% per stock`,
+    guardrails.maxSector !== null && `max ${(guardrails.maxSector * 100).toFixed(0)}% per sector`,
+    guardrails.maxSmall !== null && `max ${(guardrails.maxSmall * 100).toFixed(0)}% in smaller companies`,
+    guardrails.maxNewMoney !== null && `max ₹${Math.round(guardrails.maxNewMoney).toLocaleString("en-IN")} new money`,
+    guardrails.minReserve !== null && `at least ${(guardrails.minReserve * 100).toFixed(0)}% cash`,
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return (
+    <p role="note" className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-3 py-2 text-xs ${guardrails.paused ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700"} ${className}`}>
+      <span className="font-semibold">Your guardrails apply:</span> {parts.join(" · ")}
+      <a href="/guardrails" className="font-semibold text-brand-700 hover:underline">Change</a>
+    </p>
+  );
 }

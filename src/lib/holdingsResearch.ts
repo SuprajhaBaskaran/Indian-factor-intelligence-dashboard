@@ -5,7 +5,8 @@
  * closes and the latest published monthly model targets in the selected
  * snapshot. It never places orders or changes holdings.
  */
-import { inScope, type SizeScope } from "@/lib/sizeBands";
+import { inScope, sizeBand, type SizeScope } from "@/lib/sizeBands";
+import { NO_GUARDRAILS, type Guardrails } from "@/lib/guardrails";
 import { getDailyStockPrices, getNifty500Targets, getPortfolioTargets, getStocks, getUniverseExtension } from "@/lib/data";
 import { portfolioRules } from "@/lib/portfolioEngine";
 import type { RiskPreference } from "@/lib/portfolioInputs";
@@ -136,10 +137,16 @@ export function buildHoldingsResearch(holdings: ResearchHolding[], universe: Mod
   return { stocks, candidates, unpriced, first: window[0], last: window.at(-1)!, sessions: window.length, modelMonth, universeMove };
 }
 
-export interface PlanRow { stock: ResearchStock; target: number; desired: number; quantity: number; buy: number; sell: number; cost: number }
+export interface PlanRow { stock: ResearchStock; target: number; desired: number; quantity: number; buy: number; sell: number; cost: number; heldBack: string | null }
 
-export function buildResearchPlan(research: HoldingsResearch, cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200") {
-  const limits = portfolioRules[preference] ?? portfolioRules.moderate;
+export function buildResearchPlan(research: HoldingsResearch, cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200", guardrails: Guardrails = NO_GUARDRAILS) {
+  // The user's own guardrails can only tighten the model's limits.
+  const base = portfolioRules[preference] ?? portfolioRules.moderate;
+  const limits = {
+    holding: Math.min(base.holding, guardrails.maxStock ?? Infinity),
+    sector: Math.min(base.sector, guardrails.maxSector ?? Infinity),
+    reserve: Math.max(base.reserve, guardrails.minReserve ?? 0),
+  };
   // Narrowing the size band keeps the same invested total: in-band model
   // weights are scaled up, then capped per stock below. Out-of-band holdings
   // get no target, so the plan reduces them.
@@ -162,17 +169,37 @@ export function buildResearchPlan(research: HoldingsResearch, cash: number, pref
     const gross = excess * stock.close;
     const sell = excess > 0 && gross >= RESEARCH_MINIMUM_ORDER && settled - friction(gross) >= 0 ? excess : 0;
     if (sell) settled -= friction(gross);
-    return { stock, target, desired, quantity: stock.quantity - sell, sell, buy: 0, cost: sell ? friction(gross) : 0 };
+    return { stock, target, desired, quantity: stock.quantity - sell, sell, buy: 0, cost: sell ? friction(gross) : 0, heldBack: null as string | null };
   });
 
-  // Buys in order of model weight, funded only by settled cash above the reserve.
+  // Buys in order of model weight, funded only by settled cash above the reserve
+  // and kept inside the user's guardrails (sector, smaller companies, new money).
+  const sectorValue = new Map<string, number>();
+  let smallValue = 0, newMoney = 0;
+  for (const r of rows) {
+    const v = r.quantity * r.stock.close;
+    sectorValue.set(r.stock.sector, (sectorValue.get(r.stock.sector) ?? 0) + v);
+    if (sizeBand(r.stock.symbol) === "Small") smallValue += v;
+  }
   for (const row of [...rows].sort((a, b) => b.target - a.target)) {
     const wanted = Math.max(0, row.desired - row.quantity);
-    const affordable = Math.max(0, Math.floor((settled - reserve) / (row.stock.close * (1 + RESEARCH_FEE))));
-    const shares = Math.min(wanted, affordable);
+    if (!wanted) continue;
+    if (guardrails.paused) { row.heldBack = "New buys are paused in your guardrails."; continue; }
+    const price = row.stock.close * (1 + RESEARCH_FEE);
+    const small = sizeBand(row.stock.symbol) === "Small";
+    const rooms: [number, string][] = [[Math.floor((settled - reserve) / price), ""]];
+    if (guardrails.maxSector !== null) rooms.push([Math.floor((limits.sector * nav - (sectorValue.get(row.stock.sector) ?? 0)) / row.stock.close), `your ${(limits.sector * 100).toFixed(0)}% sector limit`]);
+    if (small && guardrails.maxSmall !== null) rooms.push([Math.floor((guardrails.maxSmall * nav - smallValue) / row.stock.close), `your ${(guardrails.maxSmall * 100).toFixed(0)}% limit on smaller companies`]);
+    if (guardrails.maxNewMoney !== null) rooms.push([Math.floor((guardrails.maxNewMoney - newMoney) / price), `your ₹${Math.round(guardrails.maxNewMoney).toLocaleString("en-IN")} limit on new money per plan`]);
+    const [room, why] = rooms.reduce((a, b) => (b[0] < a[0] ? b : a));
+    const shares = Math.max(0, Math.min(wanted, room));
+    if (shares < wanted && why) row.heldBack = `${shares ? `Cut from ${wanted} to ${shares} shares` : "Not bought"} by ${why}.`;
     const gross = shares * row.stock.close;
     if (shares > 0 && gross >= RESEARCH_MINIMUM_ORDER) {
       row.cost += friction(gross); row.buy = shares; row.quantity += shares; settled -= gross + friction(gross);
+      newMoney += gross;
+      sectorValue.set(row.stock.sector, (sectorValue.get(row.stock.sector) ?? 0) + gross);
+      if (small) smallValue += gross;
     }
   }
 
@@ -187,7 +214,7 @@ export function buildResearchPlan(research: HoldingsResearch, cash: number, pref
     ...[...sectors].filter(([, w]) => w > limits.sector + 1e-9)
       .map(([s]) => `${s} stays above the ${(limits.sector * 100).toFixed(0)}% sector limit`),
   ];
-  const visible = rows.filter((r) => r.stock.held || r.buy > 0)
+  const visible = rows.filter((r) => r.stock.held || r.buy > 0 || r.heldBack)
     .sort((a, b) => Number(b.buy + b.sell > 0) - Number(a.buy + a.sell > 0) || b.quantity * b.stock.close - a.quantity * a.stock.close);
-  return { rows: visible, nav, postNav, totalCost, settled, proceeds, remaining: settled + proceeds, sectors, breaches, limits, reserve, scope };
+  return { rows: visible, nav, postNav, totalCost, settled, proceeds, remaining: settled + proceeds, sectors, breaches, limits, reserve, scope, guardrails };
 }

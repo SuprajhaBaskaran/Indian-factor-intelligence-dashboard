@@ -7,7 +7,8 @@
  * depends on the risk choice and the current market stance. It is an
  * illustrative research plan and never places orders.
  */
-import { inScope, type SizeScope } from "@/lib/sizeBands";
+import { inScope, sizeBand, type SizeScope } from "@/lib/sizeBands";
+import { NO_GUARDRAILS, type Guardrails } from "@/lib/guardrails";
 import { getLatestDecision, getLatestRegime } from "@/lib/data";
 import { buildHoldingsResearch, RESEARCH_FEE, RESEARCH_MINIMUM_ORDER, type ResearchStock } from "@/lib/holdingsResearch";
 import { portfolioRules } from "@/lib/portfolioEngine";
@@ -68,14 +69,17 @@ function percentile(values: number[], p: number) {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1)))];
 }
 
-export function buildStarterPlan(cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200"): StarterPlan | null {
+export function buildStarterPlan(cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200", guardrails: Guardrails = NO_GUARDRAILS): StarterPlan | null {
   const all = buildHoldingsResearch([], scope === "500" ? "500" : "200");
   const research = all && { ...all, candidates: all.candidates.filter((c) => inScope(c.symbol, scope)) };
   if (!research || !research.candidates.length || !(cash > 0)) return null;
-  const profile = starterProfiles[preference] ?? starterProfiles.moderate;
-  const reserveRate = (portfolioRules[preference] ?? portfolioRules.moderate).reserve;
+  if (guardrails.paused) return null;
+  const baseProfile = starterProfiles[preference] ?? starterProfiles.moderate;
+  // The user's guardrails can only tighten the profile.
+  const profile = { ...baseProfile, maxStock: Math.min(baseProfile.maxStock, guardrails.maxStock ?? Infinity) };
+  const reserveRate = Math.max((portfolioRules[preference] ?? portfolioRules.moderate).reserve, guardrails.minReserve ?? 0);
   const reserve = cash * reserveRate;
-  const investable = cash - reserve;
+  const investable = Math.min(cash - reserve, guardrails.maxNewMoney ?? Infinity);
 
   // Market stance: stage more slowly when the model or regime is cautious.
   const decision = getLatestDecision();
@@ -97,12 +101,20 @@ export function buildStarterPlan(cash: number, preference: RiskPreference = "mod
   const chosen: ResearchStock[] = [];
   const perSector = new Map<string, number>();
   const skippedExpensive: string[] = [];
+  // Smaller companies: at most this many of the basket, by the user's limit.
+  const smallSlots = guardrails.maxSmall === null ? Infinity : Math.floor(guardrails.maxSmall * goal + 1e-9);
+  // Sector limit: weights are close to equal, so cap stocks per sector by share of the basket.
+  const sectorSlots = Math.min(profile.perSector, guardrails.maxSector === null ? Infinity : Math.max(1, Math.floor(guardrails.maxSector * goal + 1e-9)));
+  let smallCount = 0;
   for (const c of ranked) {
     if (chosen.length >= goal) break;
-    if ((perSector.get(c.sector) ?? 0) >= profile.perSector) continue;
+    if ((perSector.get(c.sector) ?? 0) >= sectorSlots) continue;
+    const small = sizeBand(c.symbol) === "Small";
+    if (small && smallCount >= smallSlots) continue;
     // A single share must fit inside this stock's maximum slice.
     if (c.close > investable * Math.max(profile.maxStock, 1 / goal) * 1.25) { skippedExpensive.push(c.symbol); continue; }
     chosen.push(c);
+    if (small) smallCount += 1;
     perSector.set(c.sector, (perSector.get(c.sector) ?? 0) + 1);
   }
   if (!chosen.length) return null;
