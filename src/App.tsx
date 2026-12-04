@@ -20,6 +20,7 @@ import { countUnread } from "@/lib/notifications";
 import { HistoricalAccount, HistoricalPanel, HistoricalNotices, historicalNoticeCount } from "@/pages/HistoricalResearchPilot";
 import { NotificationsPage } from "@/pages/NotificationsPage";
 import { useResearchNotices } from "@/lib/researchNotices";
+import { StockComparison } from "@/components/StockComparison";
 
 const pathFor: Record<PageId, string> = {
   "command-center": "/",
@@ -151,7 +152,10 @@ function AppInner() {
     : route === "market-view" ? <MarketViewPage />
     : route === "trade-plan" ? historical ? <HistoricalPanel view="planning" /> : <TradePlanPage />
     : route === "my-portfolio" ? historical ? <HistoricalAccount home={false} onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <FinalPortfolioPage onNavigate={navigate} />
-    : route === "stock-inspector" ? <StockInspectorPage />
+    : route === "stock-inspector" ? <>
+      <StockInspectorPage />
+      {!historical && !isAdmin && <StockComparison initialSymbol={new URLSearchParams(window.location.search).get("symbol")} />}
+    </>
     : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} research={research} openHolding={symbol=>navigate("stock-inspector",symbol)} />
     : route === "performance-trust" ? <PerformanceTrustPage />
     : route === "advanced-research" ? <AdvancedResearchPage />
