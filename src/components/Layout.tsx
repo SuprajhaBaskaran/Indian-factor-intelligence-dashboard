@@ -131,7 +131,7 @@ export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }:
           <div className="flex min-w-0 items-center gap-3">
             <button onClick={() => setMobileOpen(true)} aria-label="Open navigation" className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"><Menu size={19} /></button>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold text-slate-900">Indian Factor Intelligence <span className="font-normal text-slate-400">/ {current?.label ?? "Notifications"}</span></p>
+              <p className="truncate text-sm font-semibold text-slate-900">Indian Factor Intelligence <span className="font-normal text-slate-400">/ {current?.label ?? "Updates"}</span></p>
               <p className="hidden text-[11px] text-slate-500 sm:block">Nifty 200 Trading Assistant</p>
             </div>
           </div>
@@ -141,9 +141,10 @@ export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }:
               <span className={`h-1.5 w-1.5 rounded-full ${dataCurrent ? "bg-emerald-500" : "bg-amber-500"}`} />
               <span>{freshnessText}</span>
             </span>
-            <button aria-label={`Notifications, ${unread} unread`} className="relative grid h-8 w-8 place-items-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50" onClick={()=>go("notifications")}>
-              <Bell size={15}/>
-              {unread > 0 && <span className="absolute -right-1.5 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-brand-600 px-1 text-[10px] font-semibold text-white">{unread}</span>}
+            <button aria-label={`Notifications, ${unread} unread`} title="Updates" className={`relative inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors ${currentPage === "notifications" ? "border-brand-200 bg-brand-50 text-brand-700" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`} onClick={()=>go("notifications")}>
+              <Bell size={14}/>
+              <span className="hidden sm:inline">Updates</span>
+              {unread > 0 && <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">{unread > 99 ? "99+" : unread}</span>}
             </button>
           </div>
         </header>

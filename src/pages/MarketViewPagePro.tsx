@@ -129,7 +129,9 @@ function getMarketVerdict({
   threeMonthReturn,
   vix,
   negativeRatio,
+  regime,
 }: {
+  regime?: string;
   monthReturn: number | null;
   threeMonthReturn: number | null;
   vix: number | null | undefined;
@@ -139,7 +141,8 @@ function getMarketVerdict({
     (monthReturn !== null && monthReturn < -0.03 ? 2 : 0) +
     (threeMonthReturn !== null && threeMonthReturn < -0.05 ? 2 : 0) +
     (vix !== null && vix !== undefined && vix >= 18 ? 1 : 0) +
-    (negativeRatio !== null && negativeRatio !== undefined && negativeRatio > 0.3 ? 1 : 0);
+    (negativeRatio !== null && negativeRatio !== undefined && negativeRatio > 0.3 ? 1 : 0) +
+    (regime && /bear|stress|risk-off|high volatility/i.test(regime) ? 2 : 0);
 
   if (pressure >= 4) {
     return {
@@ -220,6 +223,7 @@ export function MarketViewPage() {
   const latestNifty = nifty200.at(-1);
   const latestVix = vixRows.at(-1);
   const latestMacro = macroData.at(-1);
+  const lastUsdInr = [...macroData].reverse().find((row) => row.usd_inr != null);
   const latestDailyNews = newsDaily.at(-1);
   const latestMonthlyNews = getLatestByMonth(newsMonthly);
   const marketAsOf = latestNifty?.month || latestMacro?.month || "latest model month";
@@ -235,6 +239,7 @@ export function MarketViewPage() {
     threeMonthReturn,
     vix: latestMacro?.india_vix ?? latestVix?.close,
     negativeRatio: latestDailyNews?.negative_ratio ?? latestMonthlyNews?.negative_ratio,
+    regime: latestRegime?.regime_label,
   });
 
   const sectorRows = sectorIndex.map(toSectorReturn);
@@ -367,8 +372,8 @@ export function MarketViewPage() {
         />
         <StatCard
           label="USD/INR"
-          value={formatNumber(latestMacro?.usd_inr, 2)}
-          subvalue={latestMacro?.crude_oil !== null && latestMacro?.crude_oil !== undefined ? `Crude ${latestMacro.crude_oil.toFixed(1)}` : "Crude watch"}
+          value={formatNumber(lastUsdInr?.usd_inr, 2)}
+          subvalue={lastUsdInr ? `as of ${lastUsdInr.month}` : "not reported"}
           icon={<Globe2 className="h-5 w-5" />}
           color="amber"
         />

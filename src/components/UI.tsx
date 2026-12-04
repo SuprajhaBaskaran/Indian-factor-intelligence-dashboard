@@ -126,7 +126,7 @@ export function Badge({
   const sizeMap = { xs: "px-2 py-0.5 text-[10px]", sm: "px-2.5 py-1 text-xs" };
   return (
     <span
-      className={`inline-flex items-center font-semibold rounded ring-1 ring-inset ring-black/5 ${colorMap[color]} ${sizeMap[size]}`}
+      className={`inline-flex items-center whitespace-nowrap font-semibold rounded ring-1 ring-inset ring-black/5 ${colorMap[color]} ${sizeMap[size]}`}
     >
       {children}
     </span>
@@ -140,8 +140,10 @@ export function SignalBadge({ signal }: { signal: string }) {
     HOLD: "slate",
     REDUCE: "amber",
     SELL: "red",
+    PAUSED: "amber",
   };
-  return <Badge color={colorMap[signal] || "slate"}>{signal}</Badge>;
+  const labels: Record<string, string> = { BUY: "Buy", ADD: "Add", HOLD: "Hold", REDUCE: "Reduce", SELL: "Sell", PAUSED: "Paused", WITHHELD: "No order yet", RETAIN: "Retain" };
+  return <Badge color={colorMap[signal] || "slate"}><span title={signal}>{labels[signal] ?? signal}</span></Badge>;
 }
 
 export function RegimeBadge({ regime }: { regime: string }) {

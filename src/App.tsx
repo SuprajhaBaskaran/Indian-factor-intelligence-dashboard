@@ -20,7 +20,6 @@ import { countUnread } from "@/lib/notifications";
 import { HistoricalAccount, HistoricalPanel, HistoricalNotices, historicalNoticeCount } from "@/pages/HistoricalResearchPilot";
 import { NotificationsPage } from "@/pages/NotificationsPage";
 import { useResearchNotices } from "@/lib/researchNotices";
-import { StockComparison } from "@/components/StockComparison";
 
 const pathFor: Record<PageId, string> = {
   "command-center": "/",
@@ -134,7 +133,9 @@ function AppInner() {
     }
   }, [isAdmin, loading, route, userId]);
 
+  const [navNonce, setNavNonce] = useState(0);
   const navigate = (page: PageId, symbol?:string) => {
+    setNavNonce((value) => value + 1);
     window.history.pushState(null, "", pathFor[page]+(page==="stock-inspector"&&symbol?"?symbol="+encodeURIComponent(symbol):""));
     setRoute(page);
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -148,15 +149,12 @@ function AppInner() {
   if (needsOnboarding && !isAdmin) return <OnboardingPage user={user} onComplete={() => setNeedsOnboarding(false)} />;
 
   const content = route === "command-center"
-    ? historical ? <HistoricalAccount home onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <CommandCenterPage user={user} onNavigate={(page) => navigate(page === "my-plan" ? "trade-plan" : "performance-trust")} />
+    ? historical ? <HistoricalAccount home onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <CommandCenterPage user={user} updates={research} onNavigate={(page) => navigate(({"my-plan":"trade-plan",trust:"performance-trust",notifications:"notifications",stocks:"stock-inspector",market:"market-view",portfolio:"my-portfolio"} as const)[page])} />
     : route === "market-view" ? <MarketViewPage />
     : route === "trade-plan" ? historical ? <HistoricalPanel view="planning" /> : <TradePlanPage />
     : route === "my-portfolio" ? historical ? <HistoricalAccount home={false} onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <FinalPortfolioPage onNavigate={navigate} />
-    : route === "stock-inspector" ? <>
-      <StockInspectorPage />
-      {!historical && !isAdmin && <StockComparison initialSymbol={new URLSearchParams(window.location.search).get("symbol")} />}
-    </>
-    : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} research={research} openHolding={symbol=>navigate("stock-inspector",symbol)} />
+    : route === "stock-inspector" ? <StockInspectorPage key={navNonce} />
+    : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} research={research} openHolding={symbol=>navigate("stock-inspector",symbol)} onNavigate={page=>navigate(page)} />
     : route === "performance-trust" ? <PerformanceTrustPage />
     : route === "advanced-research" ? <AdvancedResearchPage />
     : isAdmin ? <AdminStatusPage /> : null;
@@ -171,7 +169,6 @@ function AppInner() {
         : "Published historical baseline · Verified current stock execution unavailable"}
     </div>
     {historical&&<p role="note" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm font-medium">Historical Research Mode · 27 November 2026 observations · fictional account and planning only</p>}
-    {(route==="command-center"||route==="my-portfolio")&&<button onClick={()=>navigate("notifications")} className="mb-4 inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-card hover:bg-slate-50">Portfolio notifications · <span className={unread?"font-semibold text-brand-700":""}>{unread} unread</span>{monitoring.error&&!research.items.length?" · monitoring unavailable":""}</button>}
     {historical&&route==="stock-inspector"&&<div className="mb-6"><HistoricalPanel view="stocks" /></div>}
     {content}
     {historical&&route==="advanced-research"&&<div className="mt-6"><HistoricalPanel view="research" /></div>}

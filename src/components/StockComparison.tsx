@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Card, Table } from "@/components/UI";
 import { ResearchDivider } from "@/components/HoldingsResearch";
-import { formatPercent, getStocks } from "@/lib/data";
+import { formatPercent, getPortfolioTargets, getStocks } from "@/lib/data";
 import { buildHoldingsResearch, RESEARCH_FEE, type ResearchHolding } from "@/lib/holdingsResearch";
 import { useUserData } from "@/lib/userData";
 
@@ -14,7 +14,7 @@ const signed = (n: number, text: string) => <span className={n > 0 ? "text-gain"
  * Side-by-side comparison of two stocks over the same dated sessions, starting
  * from the user's own holdings. Descriptive only: it cannot place orders.
  */
-export function StockComparison({ initialSymbol }: { initialSymbol?: string | null }) {
+export function StockComparison({ initialSymbol, embedded = false }: { initialSymbol?: string | null; embedded?: boolean }) {
   const userData = useUserData();
   const [holdings, setHoldings] = useState<ResearchHolding[] | null>(null);
   const [error, setError] = useState(false);
@@ -38,10 +38,12 @@ export function StockComparison({ initialSymbol }: { initialSymbol?: string | nu
     if (!holdings) return;
     const heldSymbols = held.map((h) => h.symbol);
     const a = initialSymbol && universe.includes(initialSymbol) ? initialSymbol : heldSymbols[0] ?? universe[0] ?? "";
-    const b = heldSymbols.find((s) => s !== a) ?? universe.find((s) => s !== a) ?? "";
+    const sectorOf = new Map(getStocks().map((s) => [s.symbol, s.sector]));
+    const sameSector = universe.find((s) => s !== a && sectorOf.get(s) === sectorOf.get(a) && getPortfolioTargets().some((t) => t.symbol === s));
+    const b = (embedded ? sameSector : undefined) ?? heldSymbols.find((s) => s !== a) ?? universe.find((s) => s !== a) ?? "";
     setFirst((current) => current || a);
     setSecond((current) => current || b);
-  }, [holdings, held, initialSymbol, universe]);
+  }, [holdings, held, initialSymbol, universe, embedded]);
 
   const pair = useMemo(() => {
     if (!first || !second || first === second) return null;
@@ -67,8 +69,8 @@ export function StockComparison({ initialSymbol }: { initialSymbol?: string | nu
   const { a, b } = pair ?? {};
 
   return (
-    <div className="mt-6 space-y-4">
-      <ResearchDivider title="Historical comparison" detail="Two stocks over the same dated sessions · starts from your saved holdings · descriptive only" />
+    <div className={embedded ? "space-y-4" : "mt-6 space-y-4"}>
+      {!embedded && <ResearchDivider title="Historical comparison" detail="Two stocks over the same dated sessions · starts from your saved holdings · descriptive only" />}
       <Card title={a && b ? `Compare ${a.symbol} with ${b.symbol}` : "Compare two stocks"}
         subtitle={pair ? `${day(pair.research.first)} to ${day(pair.research.last)} · ${pair.research.sessions} sessions · raw, unadjusted closes` : undefined}>
         <div className="flex flex-wrap items-center gap-4">

@@ -1,16 +1,13 @@
 import { monthlyPriceResearch } from "@/lib/monthlyPriceResearch";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Search } from "lucide-react";
-import { Badge, Card, SignalBadge, Table } from "@/components/UI";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, ListOrdered, Search, Sparkles, Star } from "lucide-react";
+import { Card, Metric, SignalBadge, Table } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
-import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getObservedQuote, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory } from "@/lib/data";
-import { buildTradePlan, formatCurrency, snapshotPortfolioContext } from "@/lib/product";
-import { useAuth } from "@/lib/auth";
-import { readUserExperience } from "@/lib/userExperience";
+import { StockComparison } from "@/components/StockComparison";
+import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory } from "@/lib/data";
+import { formatCurrency } from "@/lib/product";
+import { buildHoldingsResearch } from "@/lib/holdingsResearch";
 import { useUserData } from "@/lib/userData";
-import { assessHoldingHealth } from "@/lib/holdingHealth";
-import { ReplacementPanel } from "@/components/ReplacementPanel";
-import { replacementUniverse } from "@/lib/replacementUniverse";
 import type { StockPricePoint, StockSignalEvent } from "@/types";
 
 type StockSearchRow = {
@@ -22,508 +19,345 @@ type StockSearchRow = {
   hasPriceData: boolean;
 };
 
+type ListTab = "picks" | "holdings" | "nifty500" | "all";
+
+const pct = (n: number | null | undefined, digits = 1) => n == null || !Number.isFinite(n) ? "—" : `${n > 0 ? "+" : ""}${(n * 100).toFixed(digits)}%`;
+const tone = (n: number | null | undefined) => n == null ? "text-slate-500" : n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-slate-600";
+const day = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const monthName = (m: string) => new Date(m + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+
 export function StockInspectorPage() {
-  const historical=import.meta.env.VITE_HISTORICAL_PRESENTATION === "1";
+  const historical = import.meta.env.VITE_HISTORICAL_PRESENTATION === "1";
   const userData = useUserData();
-  const {user} = useAuth();
-  const experience = user ? readUserExperience(user.id) : null;
-  const [holdings, setHoldings] = useState<{symbol:string;quantity:number;avgPrice?:number}[]>([]);
-  const [cash, setCash] = useState(0);
-  const [version,setVersion] = useState<number|null>(null);
-  const [holdingsLoading, setHoldingsLoading] = useState(true);
+  const [holdings, setHoldings] = useState<{ symbol: string; quantity: number; avgPrice?: number }[]>([]);
   const [holdingsError, setHoldingsError] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    userData.getPortfolioState().then(({holdings:h,cash:c,version}) => {
-      if (!cancelled) { setHoldings(h); setCash(c); setVersion(version); setHoldingsLoading(false); }
-    }).catch(() => { if (!cancelled) { setHoldingsError(true); setHoldingsLoading(false); } });
+    userData.getPortfolioState().then(({ holdings: h }) => { if (!cancelled) setHoldings(h.filter((x) => x.quantity > 0)); })
+      .catch(() => { if (!cancelled) setHoldingsError(true); });
     return () => { cancelled = true; };
   }, [userData]);
+
   const priceCoverage = getMonthlyPriceCoverage();
   const stockNames = getStocks();
   const nifty500Audit = getNifty500DataAudit();
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
-  const [recommendationMode, setRecommendationMode] = useState<"nifty200" | "nifty500">("nifty500");
-  const [symbol, setSymbol] = useState(()=>new URLSearchParams(window.location.search).get("symbol")??(historical?"RELIANCE":""));
-  const [search, setSearch] = useState(symbol);
+
+  // Searchable list: tracked Nifty 200 names plus the wider Nifty 500 list.
+  const { bySymbol, searchableStocks } = useMemo(() => {
+    const map = new Map<string, StockSearchRow>(stockNames.map((stock) => [stock.symbol, { ...stock, hasPriceData: priceCoverage.has(stock.symbol.replace(/-/g, "")) }]));
+    for (const member of nifty500Rows) {
+      const existing = map.get(member.symbol);
+      map.set(member.symbol, {
+        symbol: member.symbol, rawSymbol: member.rawSymbol, isin: member.isin,
+        name: member.companyName || existing?.name || member.symbol,
+        sector: existing?.sector ?? member.industry,
+        hasPriceData: priceCoverage.has(member.symbol),
+      });
+    }
+    return { bySymbol: map, searchableStocks: [...map.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)) };
+  }, [stockNames, nifty500Rows, priceCoverage]);
+
+  // Dated daily statistics for every tracked stock, plus the user's holdings.
+  const universe = useMemo(() => buildHoldingsResearch(stockNames.map((s) => ({ symbol: s.symbol, quantity: 1 }))), [stockNames]);
+  const stats = useMemo(() => new Map((universe?.stocks ?? []).map((s) => [s.symbol, s])), [universe]);
+  const mine = useMemo(() => buildHoldingsResearch(holdings), [holdings]);
+  const heldMap = useMemo(() => new Map((mine?.stocks ?? []).map((s) => [s.symbol, s])), [mine]);
+  const picks = useMemo(() => [...stats.values()].filter((s) => s.targetWeight > 0).sort((a, b) => b.targetWeight - a.targetWeight), [stats]);
+  const volRank = useMemo(() => {
+    const sorted = [...stats.values()].map((s) => s.volatility).sort((a, b) => a - b);
+    return (v: number) => sorted.length ? sorted.filter((x) => x < v).length / sorted.length : 0.5;
+  }, [stats]);
+
+  const [symbol, setSymbol] = useState(() => new URLSearchParams(window.location.search).get("symbol") ?? (historical ? "RELIANCE" : ""));
+  const [search, setSearch] = useState("");
+  const [tab, setTab] = useState<ListTab>("picks");
+  useEffect(() => { if (!symbol && (mine?.stocks.length || picks.length)) setSymbol(mine?.stocks[0]?.symbol ?? picks[0].symbol); }, [symbol, mine, picks]);
+  useEffect(() => { if (holdings.length) setTab((t) => t === "picks" ? "holdings" : t); }, [holdings.length]);
+
+  const choose = (next: string) => {
+    setSymbol(next); setSearch("");
+    const url = new URL(window.location.href); url.searchParams.set("symbol", next); window.history.replaceState(window.history.state, "", url);
+  };
+
   const inputSymbol = symbol.trim().toUpperCase();
   const discoveryRow = nifty500Rows.find((item) => [item.symbol, item.rawSymbol, item.isin].includes(inputSymbol));
   const normalized = discoveryRow?.symbol ?? inputSymbol;
-  const stockSearchRows: StockSearchRow[] = stockNames.map((stock) => ({
-    ...stock,
-    hasPriceData: priceCoverage.has(stock.symbol.replace(/-/g, "")),
-  }));
-  const bySymbol = new Map(stockSearchRows.map((stock) => [stock.symbol, stock]));
-  for (const member of nifty500Rows) {
-    const existing = bySymbol.get(member.symbol);
-    bySymbol.set(member.symbol, {
-      symbol: member.symbol, rawSymbol: member.rawSymbol, isin: member.isin,
-      name: member.companyName || existing?.name || member.symbol,
-      sector: existing?.sector ?? member.industry,
-      hasPriceData: priceCoverage.has(member.symbol),
-    });
-  }
-  const searchableStocks = [...bySymbol.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
   const query = search.trim().toLowerCase();
-  const searchFields = (stock: StockSearchRow) =>
-    [stock.symbol, stock.rawSymbol, stock.isin, stock.name, stock.sector].map((field) => field?.toLowerCase() ?? "");
+  const searchFields = (stock: StockSearchRow) => [stock.symbol, stock.rawSymbol, stock.isin, stock.name, stock.sector].map((field) => field?.toLowerCase() ?? "");
   const exactMatch = (stock: StockSearchRow) => searchFields(stock).includes(query);
   const searchResults = query
-    ? searchableStocks.filter((stock) => searchFields(stock).some((field) => field.includes(query)))
-      .sort((a, b) => Number(exactMatch(b)) - Number(exactMatch(a))).slice(0, 40)
-    : searchableStocks;
-  const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
-  const row = preview.rows.find((item) => item.symbol === normalized);
-  const selectedSearchStock = bySymbol.get(normalized);
-  const recommendationUniverse = recommendationUniverses?.universes[recommendationMode] || null;
-  const recommendationRows = recommendationUniverse?.rows.slice(0, recommendationMode === "nifty200" ? 60 : 100) || [];
-  const nifty200Examples = recommendationUniverses?.universes.nifty200.rows
-    .slice(0, 4)
-    .map((item) => item.symbol)
-    .join(", ") || "RELIANCE, TCS, INFY";
-  const selectedCandidate = recommendationUniverses?.universes.nifty500.rows.find((item) => item.symbol === normalized);
+    ? searchableStocks.filter((stock) => searchFields(stock).some((field) => field.includes(query))).sort((a, b) => Number(exactMatch(b)) - Number(exactMatch(a))).slice(0, 40)
+    : [];
+
+  const n500 = recommendationUniverses?.universes.nifty500 ?? null;
+  const n500Rows = n500?.rows.slice(0, 100) ?? [];
+  const selectedCandidate = n500?.rows.find((item) => item.symbol === normalized);
+  const selected = bySymbol.get(normalized);
+  const stat = stats.get(normalized) ?? null;
+  const held = heldMap.get(normalized) ?? null;
   const signals = useMemo(() => getSignalEvents(normalized).slice(-20).reverse(), [normalized]);
   const prices = getStockPrices(normalized);
-  const latestPricePoint = prices[prices.length - 1];
-  const monthlyResearch=monthlyPriceResearch(normalized);
-  const [showResearchRank,setShowResearchRank]=useState(false);
-  const [factorLoad,setFactorLoad]=useState<"idle"|"loading"|"ready"|"error">("idle");
-  const archivedFactors=factorLoad==="ready"?getFactorBaskets().filter(row=>row.symbol===normalized):[];
-  const factorMonth=archivedFactors.map(row=>row.month).sort().at(-1);
+  const monthly = monthlyPriceResearch(normalized);
+  const daily = getDailyStockPrices(normalized).filter((p) => Number.isFinite(p.close) && p.close > 0).sort((a, b) => a.session_date.localeCompare(b.session_date));
+  const last = daily.at(-1);
+  const prev = daily.at(-2);
+  const dayMove = last && prev ? last.close / prev.close - 1 : null;
+  const week = daily.length > 5 ? daily[daily.length - 1].close / daily[daily.length - 6].close - 1 : null;
+  const avg20 = daily.length >= 20 ? daily.slice(-20).reduce((s, p) => s + p.close, 0) / 20 : null;
+  const hasMonthly = prices.some((p) => Number(p.close ?? NaN) > 0);
+  const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
+  const effectiveChart = chartMode === "daily" && daily.length > 2 ? "daily" : hasMonthly ? "monthly" : "daily";
 
-  const researchRank=useMemo(()=>{
-    if(!showResearchRank) return null;
-    const histories=nifty500Rows.flatMap(member=>{
-      const analysis=monthlyPriceResearch(member.symbol);
-      return analysis?[{symbol:member.symbol,...analysis}]:[];
-    });
-    const end=histories.map(row=>row.end).sort().at(-1);
-    const rows=histories.filter(row=>row.end===end).sort((a,b)=>b.momentum-a.momentum||a.symbol.localeCompare(b.symbol));
-    return {end,rows};
-  },[showResearchRank,nifty500Rows]);
-  const hasVerifiedPriceHistory = prices.some((price) => Number(price.close ?? NaN) > 0);
-  const context = snapshotPortfolioContext();
-  const health = preview.intelligence.rows.find(item=>item.symbol===normalized)?.health ??
-    assessHoldingHealth(context.history(normalized),context.cutoff??context.now);
-  const quote = getObservedQuote(normalized);
-  const latestPrice = quote.raw_price;
-  const observedDaily = getDailyStockPrices(normalized)
-    .filter((point) => Number.isFinite(point.close) && point.close > 0)
-    .sort((a, b) => a.session_date.localeCompare(b.session_date));
-  const recentCloses = observedDaily.slice(-20);
-  const hasTwentyDistinctCloses = recentCloses.length === 20 &&
-    new Set(recentCloses.map((point) => point.session_date)).size === 20;
-  const recentPrices = recentCloses.map((point) => point.close);
-  const priceSource = quote.session_date
-    ? `Observed EOD ${quote.session_date} · ${quote.freshness} freshness · ${quote.verification}`
-    : "Observed EOD quote unavailable";
-  const stockReadiness = row
-    ? "trade-ready"
-    : hasVerifiedPriceHistory || observedDaily.length > 0
-      ? "research-only"
-      : discoveryRow
-        ? "needs-data"
-        : "not-loaded";
-  const hasPortfolioContext = holdings.length > 0 || cash > 0;
-  const currentModelWeight = row?.targetWeight || signals[0]?.new_weight || 0;
-  const latestSignal = row ? signals[0]?.signal_type || (currentModelWeight > 0 ? "IN MODEL" : "HOLD") : stockReadiness === "needs-data" ? "LIMITED" : "NOT SELECTED";
-  const actionText = row
-    ? row.finalTradeQuantity > 0
-      ? `Buy ${row.finalTradeQuantity}`
-      : row.finalTradeQuantity < 0
-        ? `Sell ${Math.abs(row.finalTradeQuantity)}`
-        : hasPortfolioContext
-          ? "No trade now"
-          : "Add cash or holdings"
-    : stockReadiness === "needs-data" ? "Limited coverage" : "No model action";
-  const actionTone = row?.finalTradeQuantity && row.finalTradeQuantity !== 0 ? "blue" : row ? "slate" : "amber";
-  const actionExplanation = row
-    ? !hasPortfolioContext
-      ? "You have no saved holdings or plan cash yet, so this page can show the model view but cannot calculate your personal quantity."
-      : row.reason
-    : stockReadiness === "needs-data"
-      ? "This stock is present in the broader exchange list, but the local price file does not include enough history yet for a chart or action."
-      : "This stock has real price history for research, but the current monthly model has not selected it for a buy/sell action.";
+  const [showResearchRank, setShowResearchRank] = useState(false);
+  const [factorLoad, setFactorLoad] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const archivedFactors = factorLoad === "ready" ? getFactorBaskets().filter((row) => row.symbol === normalized) : [];
+  const factorMonth = archivedFactors.map((row) => row.month).sort().at(-1);
+  const researchRank = useMemo(() => {
+    if (!showResearchRank) return null;
+    const histories = nifty500Rows.flatMap((member) => { const analysis = monthlyPriceResearch(member.symbol); return analysis ? [{ symbol: member.symbol, ...analysis }] : []; });
+    const end = histories.map((row) => row.end).sort().at(-1);
+    const rows = histories.filter((row) => row.end === end).sort((a, b) => b.momentum - a.momentum || a.symbol.localeCompare(b.symbol));
+    return { end, rows };
+  }, [showResearchRank, nifty500Rows]);
+
+  const modelMonth = universe?.modelMonth ?? "";
+  const riskBand = stat ? volRank(stat.volatility) : null;
+  const riskLabel = riskBand === null ? null : riskBand < 0.35 ? { text: "Steadier than most", tone: "pill-gain", fits: "Careful, Balanced and Growth" } : riskBand < 0.75 ? { text: "Average swings", tone: "pill-neutral", fits: "Balanced and Growth" } : { text: "Bigger swings", tone: "pill-warn", fits: "Growth" };
+  const sectorPeers = stat ? picks.filter((p) => p.sector === stat.sector && p.symbol !== normalized).slice(0, 4) : [];
+  const steadierPeers = stat && stat.targetWeight === 0 ? picks.filter((p) => p.sector === stat.sector).slice(0, 4) : sectorPeers;
+
+  const verdict = !stat && !monthly && !selectedCandidate
+    ? { title: "Not enough price data", body: "This stock is on the exchange list but there is not enough price history here to analyse it.", tone: "border-slate-200 bg-slate-50" }
+    : stat && stat.targetWeight > 0
+      ? { title: `In the ${monthName(modelMonth)} model picks`, body: `The model holds it at ${formatPercent(stat.targetWeight, 1)} of the portfolio for its ${stat.factors.join(" + ") || "factor"} score${stat.factors.length > 1 ? "s" : ""}. ${riskLabel ? `Its daily swings are ${riskLabel.text.toLowerCase()}, so it suits the ${riskLabel.fits} risk level${riskLabel.fits.includes(",") || riskLabel.fits.includes("and") ? "s" : ""}.` : ""}`, tone: "border-emerald-200 bg-emerald-50/70" }
+      : selectedCandidate
+        ? { title: `Not in the model picks · Nifty 500 rank #${selectedCandidate.rank}`, body: `It is not in this month's picks. A separate price-only ranking of the Nifty 500 lists it as "${selectedCandidate.recommendation}" with a 12-month move of ${pct(selectedCandidate.ret12m ?? null)}. Treat that as a lead to research, not a buy signal.`, tone: "border-amber-200 bg-amber-50/70" }
+        : { title: "Not in this month's model picks", body: held ? "You hold it, but the model does not currently pick it. That alone is not a reason to sell; review it at your next monthly rebalance." : "The model has not picked it this month. You can still study its prices below or compare it with a stock that is picked.", tone: "border-slate-200 bg-slate-50" };
+
+  const listRows: { symbol: string; name?: string; sector?: string; right: React.ReactNode; badge?: React.ReactNode }[] =
+    query ? searchResults.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }))
+    : tab === "picks" ? picks.map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <span className="text-xs font-semibold tabular-nums text-slate-700">{formatPercent(s.targetWeight, 1)}</span>, badge: heldMap.has(s.symbol) ? <Briefcase size={11} className="text-brand-600" /> : undefined }))
+    : tab === "holdings" ? (mine?.stocks ?? []).map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <Move v={s.priceChange} />, badge: s.targetWeight > 0 ? <Star size={11} className="text-emerald-600" /> : undefined }))
+    : tab === "nifty500" ? n500Rows.map((r) => ({ symbol: r.symbol, name: r.name, sector: r.sector, right: <span className={`text-[11px] font-semibold ${r.recommendation === "AI candidate" ? "text-emerald-700" : "text-amber-700"}`}>#{r.rank}</span> }))
+    : searchableStocks.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }));
+
+  const tabs: { id: ListTab; label: string; icon: typeof Sparkles; count: number }[] = [
+    { id: "picks", label: "Model picks", icon: Sparkles, count: picks.length },
+    ...(holdings.length ? [{ id: "holdings" as const, label: "My stocks", icon: Briefcase, count: mine?.stocks.length ?? holdings.length }] : []),
+    { id: "nifty500", label: "Nifty 500 ranked", icon: ListOrdered, count: n500Rows.length },
+    { id: "all", label: "All", icon: Search, count: searchableStocks.length },
+  ];
 
   return (
-    <div className="mx-auto w-full max-w-[1500px] space-y-5 overflow-x-hidden">
+    <div className="mx-auto w-full max-w-[1500px] space-y-5">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Stocks</h2>
-          <p className="mt-1 text-sm text-slate-500">Search the Nifty 500, view real price history, and see when the model has an actual action.</p>
+          <p className="mt-1 text-sm text-slate-500">Browse this month's model picks, your own stocks or any Nifty 500 name, then see the price, the risk and what the model thinks.</p>
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
-          <Badge color="blue">Model action</Badge>
-          <Badge color="green">Price history</Badge>
-        </div>
+        {universe && <p className="text-xs text-slate-500">Prices to {day(universe.last)} · picks for {monthName(modelMonth)}</p>}
       </div>
 
-      {!historical&&normalized&&<ReplacementPanel key={normalized} held={normalized} universe={replacementUniverse()}
-        context={snapshotPortfolioContext()} request={{holdings,cash,version,preference:experience?.riskPreference??"moderate"}} />}
-
-      <Card
-        title={historical?"Archived model and discovery lists":"AI Recommendations"}
-        subtitle="Choose the recommendation universe. Nifty 200 is the validated portfolio model; Nifty 500 shows an archived price-based ranking. Use Search Stocks to see coverage in the selected snapshot."
-      >
-        <div className="mb-4 grid gap-2 sm:grid-cols-2">
-          {observedDaily.length > 0 && (
-        <Card title="Observed daily OHLCV" subtitle={`Exchange sessions ${observedDaily[0].session_date} to ${observedDaily.at(-1)?.session_date}. Most recent five observations.`}>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead><tr>{["Session","Open","High","Low","Close","Volume"].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
-              <tbody>{observedDaily.slice(-5).reverse().map((point) => <tr key={point.session_date}>
-                <td className="p-2">{point.session_date}</td>
-                {[point.open,point.high,point.low,point.close,point.volume].map((value, index) => <td className="p-2" key={index}>{value.toLocaleString("en-IN")}</td>)}
-              </tr>)}</tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-      {[
-            { id: "nifty200" as const, title: "Nifty 200 model basket", detail: "Validated monthly portfolio targets with factor sleeves and constraints." },
-            { id: "nifty500" as const, title: "Nifty 500 archived candidates", detail: "Archived price-risk ranking for discovery." },
-          ].map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              onClick={() => setRecommendationMode(option.id)}
-              className={`rounded-lg border p-3 text-left transition ${
-                recommendationMode === option.id
-                  ? "border-blue-300 bg-blue-50 text-blue-950"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <p className="text-sm font-bold">{option.title}</p>
-              <p className="mt-1 text-xs leading-5">{option.detail}</p>
-            </button>
-          ))}
-        </div>
-
-        {recommendationUniverse ? (
-          <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
-            <div className="rounded-xl bg-slate-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{recommendationUniverse.label}</p>
-              {historical&&<p className="mt-1 text-xs text-slate-600">Archive date {recommendationUniverses?.generatedAt.slice(0,10)}</p>}
-              <p className="mt-2 text-2xl font-bold text-slate-950">
-                {recommendationMode === "nifty500"
-                  ? `${recommendationUniverse.topCandidateCount || 0} candidates`
-                  : `${recommendationUniverse.count} model stocks`}
-              </p>
-              <p className="mt-2 text-sm leading-6 text-slate-600">{recommendationUniverse.method}</p>
-              {recommendationUniverse.validationNote && (
-                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
-                  {recommendationUniverse.validationNote}
-                </p>
-              )}
+      <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+        {/* Screener list */}
+        <aside className="surface-card flex max-h-[calc(100vh-8rem)] flex-col overflow-hidden lg:sticky lg:top-20">
+          <div className="border-b border-slate-100 p-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input role="combobox" aria-expanded={searchResults.length > 0} aria-controls="stock-search-options"
+                value={search} onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter" && searchResults[0]) { event.preventDefault(); choose(searchResults[0].symbol); } }}
+                className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm outline-none focus:border-brand-400 focus:bg-white focus:ring-2 focus:ring-brand-100"
+                aria-label="Search stocks by name, symbol or ISIN" placeholder="Search name, symbol or ISIN" />
             </div>
-            <div className="grid max-h-[440px] gap-2 overflow-auto pr-1 md:grid-cols-2 2xl:grid-cols-3">
-              {recommendationRows.map((item) => (
-                <button
-                  key={`${recommendationMode}-${item.symbol}`}
-                  type="button"
-                  onClick={() => { setSymbol(item.symbol); setSearch(item.symbol); }}
-                  className={`rounded-lg border p-3 text-left transition ${
-                    normalized === item.symbol
-                      ? "border-blue-300 bg-blue-50"
-                      : "border-slate-200 bg-white hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-bold text-slate-950">#{item.rank} {item.symbol}</p>
-                      {item.name && <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">{item.name}</p>}
-                    </div>
-                    <Badge color={item.recommendation === "AI candidate" || item.recommendation === "Model basket" ? "green" : item.recommendation === "Watchlist" ? "amber" : "slate"} size="xs">
-                      {item.recommendation}
-                    </Badge>
-                  </div>
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                    <span className="rounded-md bg-slate-50 px-2 py-1 text-slate-600">
-                      {recommendationMode === "nifty200" ? "Weight" : "12m"}
-                      <b className="ml-1 text-slate-950">{recommendationMode === "nifty200" ? formatPercent(item.targetWeight || 0, 2) : formatPercent(item.ret12m, 1)}</b>
-                    </span>
-                    <span className="rounded-md bg-slate-50 px-2 py-1 text-slate-600">
-                      {recommendationMode === "nifty200" ? "Score" : "Risk"}
-                      <b className="ml-1 text-slate-950">{recommendationMode === "nifty200" ? (item.score ?? 0).toFixed(2) : formatPercent(item.vol12m, 1)}</b>
-                    </span>
-                    <span className="rounded-md bg-slate-50 px-2 py-1 text-slate-600">
-                      Conf
-                      <b className="ml-1 text-slate-950">{item.confidence == null ? "High" : formatPercent(item.confidence, 0)}</b>
-                    </span>
-                  </div>
+            {!query && <div role="tablist" aria-label="Stock lists" className="mt-2.5 flex flex-wrap gap-1">
+              {tabs.map(({ id, label, icon: Icon, count }) => (
+                <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors ${tab === id ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
+                  <Icon size={12} />{label}<span className="opacity-60">{count}</span>
+                </button>
+              ))}
+            </div>}
+            {query && <p className="mt-2 text-xs text-slate-500">{searchResults.length ? `${searchResults.length} matches · Enter opens the first` : "No stock matches that search."}</p>}
+          </div>
+          <div id="stock-search-options" role="listbox" className="min-h-0 flex-1 overflow-y-auto">
+            {listRows.map((r) => (
+              <button key={r.symbol} type="button" role="option" aria-selected={normalized === r.symbol} onClick={() => choose(r.symbol)}
+                className={`flex w-full items-center gap-3 border-l-2 px-3 py-2 text-left transition-colors ${normalized === r.symbol ? "border-brand-600 bg-brand-50/70" : "border-transparent hover:bg-slate-50"}`}>
+                <div className="min-w-0 flex-1">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}</p>
+                  <p className="truncate text-[11px] text-slate-500">{r.name && r.name !== r.symbol ? `${r.name} · ` : ""}{r.sector || "—"}</p>
+                </div>
+                {r.right}
+              </button>
+            ))}
+            {!query && tab === "nifty500" && n500?.validationNote && <p className="border-t border-slate-100 p-3 text-[11px] leading-4 text-slate-500">{n500.validationNote}</p>}
+          </div>
+          {holdingsError && <p className="border-t border-slate-100 p-3 text-xs text-amber-700">Your saved stocks could not be loaded, so My stocks is hidden.</p>}
+        </aside>
+
+        {/* Detail */}
+        <div className="min-w-0 space-y-5">
+          {!normalized ? <Card title="Pick a stock"><p className="text-sm text-slate-600">Choose a stock from the list or search for one.</p></Card> : <>
+          <section className="surface-card overflow-hidden">
+            <div className="flex flex-wrap items-start justify-between gap-4 p-5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-2xl font-semibold tracking-tight text-slate-900">{normalized}</h3>
+                  {stat && stat.targetWeight > 0 && <span className="pill pill-gain">In model picks</span>}
+                  {held && <span className="pill pill-brand">You hold {held.quantity}</span>}
+                  {riskLabel && <span className={`pill ${riskLabel.tone}`}>{riskLabel.text}</span>}
+                </div>
+                <p className="mt-1 text-sm text-slate-500">{[selected?.name !== normalized ? selected?.name : null, selected?.sector || discoveryRow?.industry].filter(Boolean).join(" · ") || "Not in the loaded stock list"}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-3xl font-semibold tabular-nums tracking-tight text-slate-900">{last ? formatCurrency(last.close) : monthly ? formatCurrency(prices.filter((p) => Number(p.close) > 0).at(-1)?.close ?? 0) : selectedCandidate?.latestClose ? formatCurrency(selectedCandidate.latestClose) : "—"}</p>
+                {last ? <p className={`mt-0.5 flex items-center justify-end gap-1 text-sm font-semibold ${tone(dayMove)}`}>
+                  {dayMove !== null && (dayMove >= 0 ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />)}{pct(dayMove, 2)} <span className="font-normal text-slate-400">on {day(last.session_date)}</span>
+                </p> : monthly ? <p className="mt-0.5 text-xs text-slate-500">Monthly close, {monthly.end}</p> : selectedCandidate?.latestMonth && <p className="mt-0.5 text-xs text-slate-500">Monthly close, {selectedCandidate.latestMonth}</p>}
+              </div>
+            </div>
+            <div className={`mx-5 mb-5 rounded-md border p-3.5 ${verdict.tone}`}>
+              <p className="text-sm font-semibold text-slate-900">{verdict.title}</p>
+              <p className="mt-0.5 text-sm leading-6 text-slate-700">{verdict.body}</p>
+            </div>
+            {!stat && !monthly && selectedCandidate ? <dl className="grid gap-3 border-t border-slate-100 p-5 sm:grid-cols-2 xl:grid-cols-4">
+              <Metric label="1 month" value={<span className={tone(selectedCandidate.ret1m)}>{pct(selectedCandidate.ret1m)}</span>} detail="monthly closes" />
+              <Metric label="3 months" value={<span className={tone(selectedCandidate.ret3m)}>{pct(selectedCandidate.ret3m)}</span>} />
+              <Metric label="12 months" value={<span className={tone(selectedCandidate.ret12m)}>{pct(selectedCandidate.ret12m)}</span>} />
+              <Metric label="Worst fall (12 months)" value={selectedCandidate.drawdown12m != null ? formatPercent(selectedCandidate.drawdown12m, 1) : "—"} detail={selectedCandidate.vol12m != null ? `yearly swing ${formatPercent(selectedCandidate.vol12m, 1)}` : undefined} />
+            </dl> : stat || monthly ? <dl className="grid gap-3 border-t border-slate-100 p-5 sm:grid-cols-2 xl:grid-cols-4">
+              <Metric label="1 week" value={<span className={tone(week)}>{pct(week)}</span>} detail="last 5 sessions" />
+              <Metric label="1 month" value={<span className={tone(stat?.priceChange)}>{pct(stat?.priceChange)}</span>} detail={stat && universe?.universeMove != null ? `average stock ${pct(universe.universeMove)}` : "21 sessions"} />
+              <Metric label="12 months" value={<span className={tone(monthly?.change)}>{pct(monthly?.change)}</span>} detail={monthly ? `${monthly.start} to ${monthly.end}` : "monthly closes"} />
+              <Metric label="1-month range" value={stat ? `${formatCurrency(stat.low)} – ${formatCurrency(stat.high)}` : "—"} detail={avg20 && last ? `${last.close >= avg20 ? "above" : "below"} its 20-day average of ${formatCurrency(avg20)}` : undefined} />
+              <Metric label="Daily swing" value={stat ? formatPercent(stat.volatility, 2) : "—"} detail={riskBand !== null ? `steadier than ${Math.round((1 - riskBand) * 100)}% of tracked stocks` : "typical move per session"} />
+              <Metric label="Worst fall (1 month)" value={<span className={stat && stat.drawdown <= -0.05 ? "text-loss" : ""}>{stat ? formatPercent(stat.drawdown, 1) : "—"}</span>} detail="peak to trough" />
+              <Metric label="Model weight" value={stat && stat.targetWeight > 0 ? formatPercent(stat.targetWeight, 2) : "Not picked"} detail={stat?.factors.length ? stat.factors.join(" + ") : `${monthName(modelMonth || "2026-01")} picks`} />
+              <Metric label="Worst fall (12 months)" value={monthly ? formatPercent(monthly.drawdown, 1) : "—"} detail={monthly ? `monthly swing ${formatPercent(monthly.volatility, 1)}` : undefined} />
+            </dl> : null}
+            {held && <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-100 bg-slate-50/60 px-5 py-3 text-sm">
+              <span className="font-semibold text-slate-900">Your position</span>
+              <span className="text-slate-600">{held.quantity} shares{held.avgPrice ? ` at ${formatCurrency(held.avgPrice)}` : ""}</span>
+              <span className="text-slate-600">Worth {formatCurrency(held.value)}</span>
+              {held.acquisition !== null && <span className={`font-semibold ${tone(held.value - held.acquisition)}`}>{held.value >= held.acquisition ? "+" : "−"}{formatCurrency(Math.abs(held.value - held.acquisition))} ({pct(held.value / held.acquisition - 1)})</span>}
+            </div>}
+          </section>
+
+          <Card title="Price chart" subtitle={effectiveChart === "daily" && daily.length ? `Daily closes, ${day(daily[0].session_date)} to ${day(daily.at(-1)!.session_date)}` : "Monthly closes with model buy and sell markers"}
+            action={daily.length > 2 && hasMonthly ? <div role="tablist" className="inline-flex rounded-md border border-slate-200 p-0.5 text-xs font-semibold">
+              {(["daily", "monthly"] as const).map((m) => <button key={m} type="button" role="tab" aria-selected={effectiveChart === m} onClick={() => setChartMode(m)} className={`rounded px-2.5 py-1 ${effectiveChart === m ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"}`}>{m === "daily" ? "Daily" : "Monthly + signals"}</button>)}
+            </div> : undefined}>
+            {effectiveChart === "daily" && daily.length > 2 ? <DailyChart points={daily.map((p) => ({ date: p.session_date, close: p.close }))} />
+              : hasMonthly ? <ModelSignalChart symbol={normalized} prices={prices} signals={signals} />
+              : <p className="rounded-md bg-slate-50 p-4 text-sm text-slate-600">Daily prices are tracked for Nifty 200 stocks. {normalized} is outside that list, so only its monthly summary is shown above.</p>}
+          </Card>
+
+          {(steadierPeers.length > 0) && <Card title={stat && stat.targetWeight > 0 ? `Other ${stat.sector} picks` : `${stat?.sector ?? "Sector"} stocks the model does pick`} subtitle="Click one to open it, or compare two stocks side by side below">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              {steadierPeers.map((p) => (
+                <button key={p.symbol} type="button" onClick={() => choose(p.symbol)} className="group rounded-md border border-slate-200 p-3 text-left transition-colors hover:border-brand-300 hover:bg-brand-50/40">
+                  <div className="flex items-center justify-between"><span className="text-sm font-semibold text-slate-900">{p.symbol}</span><ChevronRight size={14} className="text-slate-300 group-hover:text-brand-600" /></div>
+                  <p className="mt-1 text-xs text-slate-500">Weight {formatPercent(p.targetWeight, 1)} · <span className={tone(p.priceChange)}>{pct(p.priceChange)}</span> 1M</p>
+                  <p className="text-xs text-slate-500">Daily swing {formatPercent(p.volatility, 2)}</p>
                 </button>
               ))}
             </div>
-          </div>
-        ) : (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-            Recommendation universe data has not loaded yet. Run the model-data export before using this panel.
-          </div>
-        )}
-      </Card>
+          </Card>}
 
-      <Card title="Historical price momentum ranking"
-        subtitle="Ranks 3-month raw close movement across names with 13 consecutive month buckets at the same endpoint.">
-        <button type="button" className="rounded border px-3 py-2 text-sm" onClick={()=>setShowResearchRank(value=>!value)}>
-          {showResearchRank?"Hide ranking":"Calculate price-only ranking"}
-        </button>
-        {researchRank&&<div className="mt-3">
-          <p className="mb-2 text-sm">{researchRank.rows.length} securities evaluated{researchRank.end?" through "+researchRank.end:""}. Raw close movements can reflect corporate actions.</p>
-          {researchRank.rows.length>0&&<Table maxHeight="300px" columns={[{key:"rank",label:"Rank"},{key:"symbol",label:"Stock"},{key:"move",label:"3-month move"},{key:"vol",label:"Monthly volatility"},{key:"drawdown",label:"Raw drawdown"}]}
-            data={researchRank.rows.map((row,index)=>({rank:index+1,symbol:<button className="underline" onClick={()=>{setSymbol(row.symbol);setSearch(row.symbol);}}>{row.symbol}</button>,move:formatPercent(row.momentum),vol:formatPercent(row.volatility),drawdown:formatPercent(row.drawdown)}))}/>}
-        </div>}
-      </Card>
+          {daily.length > 0 && <Card title="Recent sessions" subtitle="Last 10 trading days">
+            <Table maxHeight="none" columns={[{ key: "d", label: "Date" }, { key: "o", label: "Open", align: "right" }, { key: "h", label: "High", align: "right" }, { key: "l", label: "Low", align: "right" }, { key: "c", label: "Close", align: "right" }, { key: "ch", label: "Change", align: "right" }, { key: "v", label: "Volume", align: "right" }]}
+              data={daily.slice(-10).reverse().map((p, i, arr) => {
+                const before = arr[i + 1] ?? daily[daily.length - 11];
+                const change = before ? p.close / before.close - 1 : null;
+                return { d: day(p.session_date), o: p.open.toLocaleString("en-IN"), h: p.high.toLocaleString("en-IN"), l: p.low.toLocaleString("en-IN"), c: <span className="font-semibold">{p.close.toLocaleString("en-IN")}</span>, ch: <span className={tone(change)}>{pct(change, 2)}</span>, v: p.volume.toLocaleString("en-IN") };
+              })} />
+          </Card>}
 
-      <Card title="Search Stocks" subtitle={`${searchableStocks.length} stocks loaded. Try Nifty 200 model names such as ${nifty200Examples}; press Enter to open the first match.`}>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            role="combobox"
-            aria-expanded={searchResults.length > 0}
-            aria-controls="stock-search-options"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter" && searchResults[0]) { event.preventDefault(); setSymbol(searchResults[0].symbol); setSearch(searchResults[0].symbol); } }}
-            className="w-full rounded-lg border border-slate-300 py-3 pl-9 pr-3 text-sm font-semibold uppercase outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            aria-label="Search stocks by name, symbol or ISIN"
-            placeholder={`Try Nifty 200: ${nifty200Examples}`}
-          />
-        </div>
-        <div id="stock-search-options" role="listbox" className="mt-4 grid max-h-[360px] gap-2 overflow-auto pr-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-          {searchResults.map((stock) => (
-            <button
-              key={stock.symbol}
-              type="button"
-              role="option"
-              aria-selected={normalized === stock.symbol}
-              onClick={() => { setSymbol(stock.symbol); setSearch(stock.symbol); }}
-              className={`min-w-0 rounded-lg border p-3 text-left transition ${
-                normalized === stock.symbol
-                  ? "border-blue-300 bg-blue-50"
-                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="font-bold text-slate-950">{stock.symbol}</p>
-                  <p className="mt-0.5 truncate text-xs text-slate-500">{stock.name}</p>
-                </div>
-                <Badge color={stock.hasPriceData ? "green" : "slate"} size="xs">
-                  {stock.hasPriceData ? "Price history" : "Limited"}
-                </Badge>
+          {!historical && <StockComparison key={normalized} initialSymbol={normalized} embedded />}
+
+          <details className="surface-card group">
+            <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4 text-sm font-semibold text-slate-900">
+              More research: model signal history, factor scores and price rankings
+              <ChevronRight size={16} className="text-slate-400 transition-transform group-open:rotate-90" />
+            </summary>
+            <div className="space-y-5 border-t border-slate-100 p-5">
+              <div>
+                <h4 className="mb-2 text-sm font-semibold text-slate-900">Model signal history</h4>
+                <Table maxHeight="320px"
+                  columns={[{ key: "month", label: "Month" }, { key: "signal", label: "Signal", align: "center" }, { key: "price", label: "Price", align: "right" }, { key: "old", label: "Prev weight", align: "right" }, { key: "new", label: "New weight", align: "right" }, { key: "factor", label: "Factor" }]}
+                  data={signals.map((signal) => ({ month: signal.month, signal: <SignalBadge signal={signal.signal_type} />, price: formatCurrency(signal.signal_price), old: formatPercent(signal.old_weight, 2), new: formatPercent(signal.new_weight, 2), factor: signal.primary_factor }))}
+                  emptyMessage="The model has never bought or sold this stock in its monthly history." />
               </div>
-              <p className="mt-2 truncate text-xs text-slate-500">{stock.sector || "Sector unavailable"}</p>
-            </button>
-          ))}
-        </div>
-      </Card>
-      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="grid gap-4 border-b border-slate-100 p-5 lg:grid-cols-[minmax(0,1fr)_260px] lg:items-start">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-2xl font-bold text-slate-950">{normalized || "Select a stock"}</h3>
-                    {row && <Badge color="blue">Model action</Badge>}
-                    {!row && stockReadiness === "research-only" && <Badge color="green">Price history</Badge>}
-                    {!row && stockReadiness === "needs-data" && <Badge color="slate">Limited</Badge>}
-                    {!row && !discoveryRow && <Badge color="slate">Not loaded</Badge>}
-                  </div>
-                  <p className="mt-1 text-sm text-slate-500">
-                    {selectedSearchStock?.name || discoveryRow?.companyName || "Company name unavailable"}
-                    {(selectedSearchStock?.sector || discoveryRow?.industry || row?.sector) && (
-                      <span> | {selectedSearchStock?.sector || discoveryRow?.industry || row?.sector}</span>
-                    )}
-                  </p>
-                  {!row && discoveryRow && (
-                    <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-600">
-                      {stockReadiness === "needs-data"
-                        ? "This stock is present in the broader exchange list, but the local price file does not include enough history yet for a chart."
-                        : "Real monthly price history is available. The current monthly model has not selected this stock, so there is no buy/sell action right now."}
-                    </p>
-                  )}
+              {discoveryRow?.hasFactorBasketHistory && <div>
+                <h4 className="mb-2 text-sm font-semibold text-slate-900">Archived factor scores</h4>
+                {factorLoad !== "ready" && <button type="button" className="btn-ghost" disabled={factorLoad === "loading"} onClick={() => { setFactorLoad("loading"); void loadFactorBasketHistory().then(() => setFactorLoad("ready"), () => setFactorLoad("error")); }}>{factorLoad === "loading" ? "Loading scores…" : "Load archived factor scores"}</button>}
+                {factorLoad === "error" && <p role="alert" className="mt-2 text-sm text-loss">Archived scores could not be loaded. Try again.</p>}
+                {factorLoad === "ready" && (factorMonth ? <Table columns={[{ key: "factor", label: "Factor" }, { key: "month", label: "Month" }, { key: "score", label: "Score" }, { key: "rank", label: "Rank" }]}
+                  data={archivedFactors.filter((row) => row.month === factorMonth).map((row) => ({ factor: row.factor_name, month: row.month, score: Number.isFinite(row.factor_score) ? row.factor_score.toFixed(3) : "—", rank: row.factor_rank ?? "—" }))} />
+                  : <p className="text-sm text-slate-600">No archived factor scores for this stock.</p>)}
+              </div>}
+              {selectedCandidate && <div className="rounded-md border border-slate-200 p-3.5 text-sm">
+                <p className="font-semibold text-slate-900">Nifty 500 price ranking · #{selectedCandidate.rank} {selectedCandidate.recommendation}</p>
+                <p className="mt-1 text-slate-600">Score {(selectedCandidate.score ?? 0).toFixed(2)} · confidence {formatPercent(selectedCandidate.confidence, 0)} · 12-month move {pct(selectedCandidate.ret12m ?? null)} · yearly swing {formatPercent(selectedCandidate.vol12m, 1)}</p>
+                {n500 && <p className="mt-1 text-xs text-slate-500">{n500.method}</p>}
+              </div>}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold text-slate-900"><TermTooltip term="momentum">3-month price momentum ranking</TermTooltip></h4>
+                  <button type="button" className="btn-ghost py-1.5" onClick={() => setShowResearchRank((value) => !value)}>{showResearchRank ? "Hide ranking" : "Calculate price-only ranking"}</button>
                 </div>
-                <div className="rounded-xl bg-slate-50 px-4 py-3 lg:text-right">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Reference price</p>
-                  <p className="mt-1 text-2xl font-bold text-slate-950">{latestPrice != null ? formatCurrency(latestPrice) : "Not available"}</p>
-                  <p className="mt-1 text-xs leading-5 text-slate-500">{priceSource}</p>
-                </div>
-            </div>
-            <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-4">
-              <QuoteMetric label="Status" value={row ? "Model basket" : stockReadiness === "needs-data" ? "Limited coverage" : discoveryRow ? "Covered stock" : "Not in dataset"} />
-              <QuoteMetric label={<TermTooltip term="target weight">Target weight</TermTooltip>} value={row ? formatPercent(currentModelWeight, 2) : "Not selected"} />
-              <QuoteMetric label={<TermTooltip term="latest signal">Latest signal</TermTooltip>} value={latestSignal} />
-              <QuoteMetric label="Your action" value={actionText} />
-            </div>
-            {selectedCandidate && !row && (
-              <div className="mx-5 mb-5 rounded-lg border border-blue-100 bg-blue-50 p-4 text-sm leading-6 text-blue-950">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge color={selectedCandidate.recommendation === "AI candidate" ? "green" : selectedCandidate.recommendation === "Watchlist" ? "amber" : "slate"}>
-                    Nifty 500 #{selectedCandidate.rank} · {selectedCandidate.recommendation}
-                  </Badge>
-                  <span>Score {(selectedCandidate.score ?? 0).toFixed(2)}</span>
-                  <span>Confidence {formatPercent(selectedCandidate.confidence, 0)}</span>
-                </div>
-                <p className="mt-2">{selectedCandidate.reason}</p>
-              </div>
-            )}
-          </section>
-
-      {discoveryRow?.hasFactorBasketHistory&&<Card title="Archived factor observations"
-        subtitle="Scores and ranks recorded in the research basket history. Current factor eligibility requires separate evidence.">
-        {factorLoad!=="ready"&&<button type="button" className="rounded border px-3 py-2 text-sm"
-          disabled={factorLoad==="loading"} onClick={()=>{
-            setFactorLoad("loading");
-            void loadFactorBasketHistory().then(()=>setFactorLoad("ready"),()=>setFactorLoad("error"));
-          }}>{factorLoad==="loading"?"Loading scores…":"Load archived factor scores"}</button>}
-        {factorLoad==="error"&&<p role="alert" className="mt-2 text-sm">Archived scores could not be retrieved.</p>}
-        {factorLoad==="ready"&&(factorMonth?<Table columns={[{key:"factor",label:"Factor"},{key:"month",label:"Month"},{key:"score",label:"Recorded score"},{key:"rank",label:"Recorded rank"}]}
-          data={archivedFactors.filter(row=>row.month===factorMonth).map(row=>({factor:row.factor_name,
-          month:row.month,score:Number.isFinite(row.factor_score)?row.factor_score.toFixed(3):"—",rank:row.factor_rank??"—"}))}/>:
-          <p className="text-sm">The selected generation contains no archived factor rows for this stock.</p>)}
-      </Card>}
-
-      {monthlyResearch&&<Card title="Monthly price analytics" subtitle={monthlyResearch.start+" to "+monthlyResearch.end+" · raw monthly closes"}>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Metric label="12-month raw move" value={formatPercent(monthlyResearch.change)} />
-          <Metric label="3-month momentum" value={formatPercent(monthlyResearch.momentum)} />
-          <Metric label="Monthly volatility" value={formatPercent(monthlyResearch.volatility)} />
-          <Metric label="Maximum raw drawdown" value={formatPercent(monthlyResearch.drawdown)} />
-        </div>
-      </Card>}
-
-      {hasVerifiedPriceHistory ? (
-        <Card title="Price Chart" subtitle="Real monthly prices with model action markers when available">
-          <ModelSignalChart symbol={normalized} prices={prices} signals={signals} />
-        </Card>
-      ) : (
-        <Card title="Price Chart" subtitle="Price history">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600">
-            Price history is not available for {normalized || "this stock"} in the local exchange file.
-          </div>
-        </Card>
-      )}
-
-          {holdingsLoading && <p role="status" className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-500">Loading saved holdings to calculate your portfolio relevance…</p>}
-          {!holdingsLoading && holdingsError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Saved holdings are unavailable. Personal trade sizing is hidden until the account data loads.</p>}
-
-          {discoveryRow && !row && (
-        <Card title="Model Coverage" subtitle="Why this stock has no personal action">
-          <div className="grid gap-4 lg:grid-cols-[1fr_1fr]">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge color={hasVerifiedPriceHistory ? "green" : "slate"}>
-                  {hasVerifiedPriceHistory ? "Price history loaded" : "Limited price history"}
-                </Badge>
-                <Badge color={discoveryRow.hasFactorBasketHistory ? "green" : "slate"}>
-                  {discoveryRow.hasFactorBasketHistory ? "Has model history" : "No model history yet"}
-                </Badge>
-              </div>
-              <p className="mt-4 text-sm leading-6 text-slate-700">
-                {discoveryRow.companyName} is in the Nifty 500 list under {discoveryRow.industry}.
-              </p>
-              <p className="mt-2 text-sm leading-6 text-slate-600">
-                {hasVerifiedPriceHistory
-                  ? "The app can show its price chart now. A personal buy/sell action appears only when the monthly model selects the stock and your cash or holdings are saved."
-                  : "The current local exchange file does not include enough price history for this symbol."}
-              </p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Metric label={<TermTooltip term="price history">Price history</TermTooltip>} value={hasVerifiedPriceHistory ? "Available" : "Not loaded"} />
-              <Metric label="Months available" value={`${prices.length}`} />
-              <Metric label="Last price month" value={latestPricePoint?.month || "Not available"} />
-              <Metric label="Latest close" value={latestPrice != null ? formatCurrency(latestPrice) : "Not available"} />
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {recentPrices.length > 0 && <Card title="Observed closing prices"
-        subtitle={`${recentCloses[0].session_date} to ${recentCloses.at(-1)?.session_date} · ${recentPrices.length} recorded closes`}>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Metric label="Raw closing-price range"
-            value={`${formatCurrency(Math.min(...recentPrices))} to ${formatCurrency(Math.max(...recentPrices))}`} />
-          {hasTwentyDistinctCloses && <Metric label="Average of the last 20 recorded closes"
-            value={formatCurrency(recentPrices.reduce((sum, close) => sum + close, 0) / recentPrices.length)} />}
-        </div>
-        <p className="mt-3 text-sm text-slate-600">These price levels use the retained observations. Trading-session continuity and corporate-action adjustments are unverified for this summary.</p>
-      </Card>}
-
-      {import.meta.env.VITE_HISTORICAL_PRESENTATION !== "1" && (      <Card title="Holding health" subtitle={`${health.status.replaceAll("_"," ")} · ${health.ruleVersion}`}>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {health.indicators.map(i=><Metric key={i.key} label={i.definition}
-            value={i.value===null ? "Unavailable · insufficient verified evidence" : `${i.units==="percentage points"?i.value.toFixed(2)+" pp":formatPercent(i.value,2)} · ${i.quality.replaceAll("_"," ")} · ${i.observationCount} closes · ${i.window[0]} to ${i.window[1]}`} />)}
-        </div>
-        {health.issuerEvidence.map(item=><p key={item.url} className="mt-2 text-xs">{item.publishedAt} · {item.title}</p>)}
-      </Card>)}
-          {!historical && (row && !holdingsLoading && !holdingsError ? (
-        <Card title="Personal portfolio assessment" subtitle="Research review and eligible trade proposals are separate">
-          <div className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
-            <div className="rounded-xl bg-slate-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Proposal status</p>
-              <p className="mt-2 text-3xl font-bold text-slate-950">{actionText}</p>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {row.action === "PAUSED" || row.action === "WITHHELD" ? (
-                  <Badge color={row.action === "PAUSED" ? "amber" : "slate"}>{row.action}</Badge>
-                ) : (
-                  <SignalBadge signal={row.action} />
-                )}
-                <Badge color={actionTone}>{row.sector}</Badge>
+                {researchRank && <div className="mt-3">
+                  <p className="mb-2 text-xs text-slate-500">{researchRank.rows.length} stocks ranked{researchRank.end ? ` to ${researchRank.end}` : ""}. Raw closes can include splits and bonuses.</p>
+                  {researchRank.rows.length > 0 && <Table maxHeight="300px" columns={[{ key: "rank", label: "Rank" }, { key: "symbol", label: "Stock" }, { key: "move", label: "3-month move", align: "right" }, { key: "vol", label: "Monthly swing", align: "right" }, { key: "drawdown", label: "Worst fall", align: "right" }]}
+                    data={researchRank.rows.map((row, index) => ({ rank: index + 1, symbol: <button className="font-semibold text-brand-700 hover:underline" onClick={() => choose(row.symbol)}>{row.symbol}</button>, move: <span className={tone(row.momentum)}>{pct(row.momentum)}</span>, vol: formatPercent(row.volatility, 1), drawdown: formatPercent(row.drawdown, 1) }))} />}
+                </div>}
               </div>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Metric label="You hold" value={`${row.currentQuantity} shares`} />
-              <Metric label="Plan wants" value={row.targetQuantity===null ? "Unavailable" : `${row.targetQuantity} shares`} />
-              <Metric label={<TermTooltip term="target weight">Target weight</TermTooltip>} value={formatPercent(row.targetWeight, 2)} />
-              <Metric label="Trade value" value={preview.intelligence.proposalEligible && hasPortfolioContext && latestPrice != null ? formatCurrency(row.tradeValue) : "Needs plan input"} />
-            </div>
-          </div>
-          {!hasPortfolioContext && (
-            <div className="mt-5 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm leading-6 text-blue-900">
-              No saved portfolio yet. Enter cash and holdings in My Plan to assess valuation coverage and proposal eligibility.
-            </div>
-          )}
-          <div className="mt-5 rounded-lg bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Why this action</p>
-            <p className="mt-2 text-sm leading-6 text-slate-700">{actionExplanation}</p>
-            <p className="mt-2 text-xs text-slate-500">Factor source: {row.factorReason}</p>
-            <p className="mt-1 text-xs text-slate-500">
-              <TermTooltip term="target weight">Target weight</TermTooltip>: {formatPercent(row.targetWeight, 2)}
-            </p>
-          </div>
-        </Card>
-      ) : (
-        !discoveryRow && <Card title="Stock data not loaded">
-          <p className="text-sm leading-6 text-slate-600">{(selectedSearchStock || hasVerifiedPriceHistory) ? "No current recommendation row or signal history is available for this stock in the loaded data." : "This stock is not present in the loaded dataset. Search the list above by symbol, company, or sector."}</p>
-        </Card>
-      ))}
-
-      {(!historical||signals.length>0)&&<Card title="Model Signal History" subtitle="Past monthly model changes for the selected stock">
-        <div className="mb-4 grid gap-3 md:grid-cols-3">
-          <Readout label="Latest signal" value={latestSignal} detail="The most recent monthly model action for this symbol." />
-          <Readout label="Weights" value="Previous -> current" detail="These are strategy target weights, not the number of shares you own." />
-          <Readout label="How to use it" value="Context first" detail="Personal sizing requires independently verified targets, identity, current quotes and portfolio constraints." />
+          </details>
+          </>}
         </div>
-        <Table
-          maxHeight="420px"
-          columns={[
-            { key: "month", label: "Month" },
-            { key: "signal", label: "Signal", align: "center" },
-            { key: "price", label: "Price", align: "right" },
-            { key: "old", label: "Prev wt", align: "right" },
-            { key: "new", label: "New wt", align: "right" },
-            { key: "factor", label: "Factor" },
-          ]}
-          data={signals.map((signal) => ({
-            month: signal.month,
-            signal: <SignalBadge signal={signal.signal_type} />,
-            price: formatCurrency(signal.signal_price),
-            old: formatPercent(signal.old_weight, 2),
-            new: formatPercent(signal.new_weight, 2),
-            factor: signal.primary_factor,
-          }))}
-          emptyMessage="No monthly model action has been recorded for this symbol. Use the price chart for research; action appears when the model selects it."
-        />
-      </Card>}
+      </div>
+    </div>
+  );
+}
+
+function Move({ v }: { v: number }) {
+  return <span className={`text-xs font-semibold tabular-nums ${tone(v)}`}>{pct(v)}</span>;
+}
+
+function DailyChart({ points }: { points: { date: string; close: number }[] }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const width = 1000, height = 300, pad = { top: 16, right: 56, bottom: 30, left: 12 };
+  const w = width - pad.left - pad.right, h = height - pad.top - pad.bottom;
+  const closes = points.map((p) => p.close);
+  const min = Math.min(...closes), max = Math.max(...closes), range = max - min || 1;
+  const lo = min - range * 0.08, hi = max + range * 0.08;
+  const x = (i: number) => pad.left + (i / Math.max(1, points.length - 1)) * w;
+  const y = (v: number) => pad.top + h - ((v - lo) / (hi - lo)) * h;
+  const up = points[points.length - 1].close >= points[0].close;
+  const stroke = up ? "#059669" : "#dc2626";
+  const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.close).toFixed(1)}`).join(" ");
+  const area = `${line} L${x(points.length - 1)},${pad.top + h} L${x(0)},${pad.top + h} Z`;
+  const ticks = Array.from({ length: 4 }, (_, i) => lo + ((hi - lo) * (i + 0.5)) / 4);
+  const labelEvery = Math.ceil(points.length / 6);
+  const active = hover !== null ? points[hover] : null;
+  return (
+    <div className="relative">
+      {active && <div className="pointer-events-none absolute left-2 top-0 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs shadow-card">
+        <span className="font-semibold tabular-nums text-slate-900">{formatCurrency(active.close)}</span> <span className="text-slate-500">{day(active.date)}</span>
+      </div>}
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" onMouseLeave={() => setHover(null)}
+        onMouseMove={(e) => { const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect(); const px = ((e.clientX - r.left) / r.width) * width; setHover(Math.max(0, Math.min(points.length - 1, Math.round(((px - pad.left) / w) * (points.length - 1))))); }}>
+        <defs><linearGradient id="dailyFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor={stroke} stopOpacity={0.18} /><stop offset="100%" stopColor={stroke} stopOpacity={0} /></linearGradient></defs>
+        {ticks.map((t) => <g key={t}><line x1={pad.left} x2={pad.left + w} y1={y(t)} y2={y(t)} stroke="#eef2f6" /><text x={pad.left + w + 8} y={y(t) + 4} className="fill-slate-400 text-[11px]">{t.toFixed(t < 100 ? 1 : 0)}</text></g>)}
+        <path d={area} fill="url(#dailyFill)" />
+        <path d={line} fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" />
+        {points.map((p, i) => (i % labelEvery === 0 || i === points.length - 1) && <text key={p.date} x={x(i)} y={height - 8} textAnchor={i === points.length - 1 ? "end" : "middle"} className="fill-slate-400 text-[11px]">{new Date(p.date + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</text>)}
+        {hover !== null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.top} y2={pad.top + h} stroke="#94a3b8" strokeDasharray="3,3" /><circle cx={x(hover)} cy={y(points[hover].close)} r={4} fill={stroke} stroke="#fff" strokeWidth={2} /></g>}
+      </svg>
     </div>
   );
 }
@@ -645,30 +479,3 @@ function getSignalColor(signal: string) {
   return "#64748b";
 }
 
-function QuoteMetric({ label, value }: { label: ReactNode; value: string }) {
-  return (
-    <div className="rounded-lg bg-slate-50 p-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-      <p className="mt-1 truncate text-sm font-bold text-slate-950">{value}</p>
-    </div>
-  );
-}
-
-function Metric({ label, value }: { label: ReactNode; value: string }) {
-  return (
-    <div className="rounded-lg bg-slate-50 p-3">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-1 text-base font-bold text-slate-900">{value}</p>
-    </div>
-  );
-}
-
-function Readout({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return (
-    <div className="rounded-lg bg-slate-50 p-3">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-1 text-sm font-bold text-slate-900">{value}</p>
-      <p className="mt-1 text-xs leading-5 text-slate-500">{detail}</p>
-    </div>
-  );
-}

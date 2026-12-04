@@ -84,12 +84,12 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
               { key: "symbol", label: "Stock" },
               { key: "quantity", label: "Qty", align: "right" },
               { key: "avgPrice", label: "Avg Price", align: "right" },
-              { key: "latestPrice", label: "Observed EOD quote", align: "right" },
+              { key: "latestPrice", label: "Last close", align: "right" },
               { key: "currentValue", label: "Value", align: "right" },
               { key: "weight", label: "Portfolio weight", align: "right" },
               { key: "pnl", label: "P&L", align: "right" },
-              { key: "action", label: "Proposal", align: "center" },
-              { key: "review", label: "Holding review" },
+              { key: "action", label: "Order", align: "center" },
+              { key: "review", label: "Check" },
             ]}
             data={holdingsRows.map((row) => ({
               symbol: (
@@ -100,17 +100,17 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
               ),
               quantity: row.quantity,
               avgPrice: formatCurrency(row.avgPrice),
-              latestPrice: `${formatCurrency(row.price===null?null:row.price/100)} · ${row.quote.session_date??"date unavailable"} · ${row.quote.freshness}`,
+              latestPrice: <div className="whitespace-nowrap">{formatCurrency(row.price===null?null:row.price/100)}<p className="text-[11px] text-slate-400">{row.quote.session_date ?? "no recent close"}</p></div>,
               currentValue: formatCurrency(row.observedValue),
-              weight: row.weight === null ? "Unavailable" : formatPercent(row.weight, 2),
+              weight: row.weight === null ? "—" : formatPercent(row.weight, 2),
               pnl: (
                 <span className={row.pnl === null ? "text-slate-500" : row.pnl >= 0 ? "text-emerald-600" : "text-red-600"}>
-                  {row.pnl === null ? "Unavailable" : `${row.pnl >= 0 ? "+" : ""}${formatCurrency(row.pnl)}`}
+                  {row.pnl === null ? "—" : `${row.pnl >= 0 ? "+" : ""}${formatCurrency(row.pnl)}`}
                 </span>
               ),
-              action: row.action==="WITHHELD" ? "WITHHELD" : <SignalBadge signal={row.action} />,
-              review: <div>{row.review.replaceAll("_"," ")}
-                {onNavigate&&<button className="text-xs text-blue-800 underline" onClick={()=>onNavigate("stock-inspector",row.symbol)}>Compare alternatives</button>}</div>,
+              action: <SignalBadge signal={row.action} />,
+              review: <div className="text-sm"><span className={row.review === "REVIEW_CONCENTRATION" || row.review === "REVIEW_DETERIORATION" ? "font-medium text-amber-700" : "text-slate-600"}>{({INSUFFICIENT_EVIDENCE:"Needs a recent check",NO_REVIEW_REQUIRED:"Looks fine",REVIEW_CONCENTRATION:"Too large a share",REVIEW_DETERIORATION:"Weakening"} as Record<string,string>)[row.review] ?? row.review.replaceAll("_"," ").toLowerCase()}</span>
+                {onNavigate&&<button className="block text-xs font-medium text-brand-700 hover:underline" onClick={()=>onNavigate("stock-inspector",row.symbol)}>Open stock</button>}</div>,
             }))}
           />
         ) : (
