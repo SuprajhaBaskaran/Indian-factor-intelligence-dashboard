@@ -177,7 +177,7 @@ export function BacktestAnalytics() {
       <SizeComparisonPanel />
       <Nifty500ComparisonPanel />
 
-      <p className="text-xs leading-5 text-slate-500">Same archived monthly backtest as the Trust page ({archive.source.split(" · ")[0]}), broken down month by month. Past results do not guarantee future returns.</p>
+      <p className="text-xs text-slate-500">Same backtest as Trust, month by month. Past results don't guarantee future returns.</p>
     </div>
   );
 }

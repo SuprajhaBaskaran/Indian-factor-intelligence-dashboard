@@ -4,11 +4,10 @@ import { Panel } from "@/components/Pro";
 import { getPortfolioTargets } from "@/lib/data";
 import { pctText } from "@/lib/format";
 import { getSizeBacktest } from "@/lib/sizeBacktest";
-import { inScope, SIZE_LISTS_DATE, SIZE_SCOPES, useSizeScope, type SizeScope } from "@/lib/sizeBands";
+import { inScope, SIZE_SCOPES, useSizeScope, type SizeScope } from "@/lib/sizeBands";
 import { useNifty500Model } from "@/lib/nifty500";
 
 const COLORS: Record<SizeScope, string> = { "500": "#e11d48", "200": "#2563eb", "100": "#0ea5e9", "50": "#6366f1" };
-const listDate = new Date(SIZE_LISTS_DATE + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 
 /** "Which companies do you want picks from?" Shared by My Plan's modes. */
 export function SizeScopePicker() {
@@ -48,8 +47,7 @@ export function SizeScopePicker() {
         })}
       </div>
       <p className="mt-2 text-[11px] leading-4 text-slate-500">
-        * Indicative: a simplified recalculation that applies NSE's {listDate} index lists to every past month, so it is only for comparing those three choices with each other, not a forecast or the official backtest on Trust.
-        {" "}† Stricter test: the companies actually in the Nifty 500 each month since 2016, so it does not get the head start of picking from today's winners. Not comparable with the * figures; see Research › Backtest.
+        * Uses today's index lists for every past month, so it flatters results; compare the three with each other only. † Uses the real Nifty 500 of each month: stricter, not comparable with *. Details in Research.
       </p>
     </section>
   );
@@ -84,11 +82,7 @@ export function SizeComparisonPanel() {
           ))}</tbody>
         </table>
       </div>
-      <p className="mt-3 text-xs leading-5 text-slate-500">
-        How to read this: each line keeps only the model's picks inside that size band, scaled back up to the same invested amount (at most 10% in one stock).
-        It applies NSE's {listDate} Nifty 50 and Nifty 100 lists to every past month and skips the model's warm-up period, so the numbers run higher than the official backtest on Trust.
-        Use it to compare the three choices with each other, not as expected returns.
-      </p>
+      <p className="mt-3 text-xs text-slate-500">Each line keeps only picks in that size band (max 10% a stock). Uses today's index lists for every past month, so figures run higher than Trust; compare the lines with each other only.</p>
     </Panel>
   );
 }
@@ -108,7 +102,7 @@ export function Nifty500ComparisonPanel() {
   ];
   const c = model.coverage.latest;
   return (
-    <Panel title="Nifty 500 vs Nifty 200: why the wider basket is harder"
+    <Panel title="Nifty 500 vs Nifty 200"
       subtitle={`${fmtMonth(b.start)} to ${fmtMonth(b.months.at(-1)!)} · same prices for every line · after 0.10% trading costs · ${c.modelled} of ${c.members} Nifty 500 stocks scored this month`}>
       <LineChart data={rows.map((r) => ({ label: r.label, values: r.t.curve }))} colors={rows.map((r) => r.color)}
         xLabels={["Start", ...b.months]} yFormat={(v) => "₹" + v.toFixed(0)} height={280} />
@@ -130,14 +124,14 @@ export function Nifty500ComparisonPanel() {
           ))}</tbody>
         </table>
       </div>
-      <div className="mt-3 space-y-2 text-xs leading-5 text-slate-600">
-        <p><span className="font-semibold text-slate-800">What this shows.</span> Rerun on the Nifty 500, the model returned {pctText(b.nifty500Model.cagr, 1)} a year,
-          below simply holding every Nifty 500 stock ({pctText(b.nifty500EqualWeight.cagr, 1)}). The Nifty 200 model shows {pctText(b.nifty200Model.cagr, 1)}, but it picks from today's
-          Nifty 200 list in every past month. The same hindsight lifts an equal-weight Nifty 500 from {pctText(b.nifty500EqualWeight.cagr, 1)} to {pctText(b.todaysMembersEqualWeight.cagr, 1)} a year,
-          so much of that gap is hindsight, not skill.</p>
-        <p><span className="font-semibold text-slate-800">How it was built.</span> {b.method} Financials are annual and used {model.coverage.reportLagMonths} months after the year ends;
-          {" "}{model.coverage.splitsAdjusted} splits and bonuses were adjusted. Sources: {model.sources.join(" ")}</p>
-      </div>
+      <p className="mt-3 text-sm text-slate-700">
+        <span className="font-semibold">Takeaway:</span> on the real Nifty 500 of each month the model made {pctText(b.nifty500Model.cagr, 1)} a year, less than owning every stock ({pctText(b.nifty500EqualWeight.cagr, 1)}).
+        Picking only from today's members lifts the same equal mix to {pctText(b.todaysMembersEqualWeight.cagr, 1)}; that hindsight explains much of the Nifty 200 model's {pctText(b.nifty200Model.cagr, 1)}.
+      </p>
+      <details className="mt-2 text-xs text-slate-500">
+        <summary className="cursor-pointer font-semibold text-slate-600">How it was tested</summary>
+        <p className="mt-1 leading-5">{b.method} Annual financials used {model.coverage.reportLagMonths} months after year end; {model.coverage.splitsAdjusted} splits and bonuses adjusted. {model.sources.join(" ")}</p>
+      </details>
     </Panel>
   );
 }

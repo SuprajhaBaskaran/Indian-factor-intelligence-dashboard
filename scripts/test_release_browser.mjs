@@ -124,7 +124,7 @@ try {
 
   const fill=await context({width:1365,height:900},true);
   await fill.open("/");
-  await fill.page.getByText(/Source cutoff/).waitFor();
+  await fill.page.getByText(/model (view|decision)/).waitFor();
   await fill.page.getByText("₹3,100",{exact:true}).waitFor();
   await fill.page.getByText("Known market subtotal",{exact:true}).waitFor();
   assert.equal(await fill.page.getByText(/Full Execute|No restrictions on new buys/).count(),0);

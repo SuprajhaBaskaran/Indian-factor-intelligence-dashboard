@@ -214,7 +214,7 @@ function LimitsPanel({ guardrails, model, preference }: { guardrails: Guardrails
           <button type="button" className="btn-ghost" onClick={() => { setDraft({ maxStock: "", maxSector: "", maxSmall: "", maxNewMoney: "", minReserve: "" }); setGuardrails({ ...NO_GUARDRAILS, paused: guardrails.paused }); }}>Use model defaults</button>
           {saved && <span role="status" className="text-xs font-semibold text-gain">Saved. My Plan now uses these limits.</span>}
         </div>
-        <p className="mt-3 text-xs leading-5 text-slate-500">Your limits can only make plans more careful: when a limit is looser than the model's, the model's limit still applies. Buys a limit stops show as "Held back" on My Plan with the reason.</p>
+        <p className="mt-3 text-xs text-slate-500">Limits can only tighten the model's own. Blocked buys show as "Held back" on My Plan.</p>
       </form>
     </Panel>
   );

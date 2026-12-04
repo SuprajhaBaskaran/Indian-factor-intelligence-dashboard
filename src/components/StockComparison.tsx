@@ -113,7 +113,6 @@ export function StockComparison({ initialSymbol, embedded = false }: { initialSy
             </div>
             <div className="rounded-md border border-slate-200/80 bg-slate-50/60 p-3.5 text-sm text-slate-700">
               <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Illustrative switching cost</p>
-              <p className="mt-1">Selling one {a.symbol} share and buying one {b.symbol} share at these closes would cost {inr((a.close + b.close) * RESEARCH_FEE)} at {(RESEARCH_FEE * 100).toFixed(2)}% per side, before tax.</p>
               {a.quantity > 0 && (() => {
                 const proceeds = a.quantity * a.close;
                 const shares = Math.floor((proceeds * (1 - RESEARCH_FEE)) / (b.close * (1 + RESEARCH_FEE)));
@@ -123,11 +122,7 @@ export function StockComparison({ initialSymbol, embedded = false }: { initialSy
             </div>
           </div>
           <SwitchImpact a={a} b={b} held={held} />
-          <p className="mt-3 text-xs leading-5 text-slate-500">
-            {bench !== null && <>The comparison is the equal-weight average raw move of every tracked Nifty 200 stock over the same sessions ({formatPercent(bench, 2)}). </>}
-            Raw closes are not adjusted for dividends, splits or bonuses, so moves and drawdowns include those effects.
-            Comparing or swapping here never changes your saved holdings or places orders; to make a switch, update your holdings in My Plan.
-          </p>
+          <p className="mt-3 text-xs text-slate-500">What-if only: nothing changes until you update your holdings in My Plan.{bench !== null && <> Average stock moved {formatPercent(bench, 1)} over the same days.</>}</p>
         </> : <p className="mt-4 text-sm text-slate-500">{first === second ? "Choose two different stocks." : "Dated closes are not available for one of these stocks."}</p>}
       </Card>
     </div>

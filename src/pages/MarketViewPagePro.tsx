@@ -13,6 +13,7 @@ import {
   getLatestAllocation,
   getLatestRegime,
   getMacroData,
+  getLatestMacroReading,
   getMarketIndex,
   getNewsArticles,
   getNewsDailyFeatures,
@@ -198,8 +199,7 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
   const latestNifty = nifty200.at(-1);
   const latestVix = vixRows.at(-1);
   const latestMacro = macroData.at(-1);
-  const lastOf = (key: "usd_inr" | "ten_year_yield" | "repo_rate" | "india_vix") => [...macroData].reverse().find((row) => row[key] != null);
-  const usd = lastOf("usd_inr"), tenY = lastOf("ten_year_yield"), repo = lastOf("repo_rate");
+  const usd = getLatestMacroReading("usd_inr"), tenY = getLatestMacroReading("ten_year_yield"), repo = getLatestMacroReading("repo_rate");
   const latestDailyNews = newsDaily.at(-1);
 
   const oneMonthReturn = latestNifty?.return ?? null;
@@ -231,8 +231,8 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
     { label: "NIFTY 200", value: num(latestNifty?.close, 2), change: oneMonthReturn, note: latestNifty ? `month to ${shortDate(latestNifty.month)}` : "", spark: nifty200.slice(-12).map((r) => r.close as number) },
     { label: "Nifty 200 EW (tracked)", value: pulse ? num(pulse.index.at(-1)!.value, 2) : "—", change: indexChange, note: pulse ? `day, ${shortDate(pulse.last)}` : "", spark: pulse?.index.slice(-21).map((p) => p.value) ?? [] },
     { label: "INDIA VIX", value: num(vixValue, 2), change: latestVix?.return ?? null, note: vixLevel.label, spark: vixRows.slice(-12).map((r) => r.close as number), invert: true },
-    { label: "USD/INR", value: num(usd?.usd_inr, 2), change: null, note: usd ? `as of ${shortDate(usd.month)}` : "", spark: [] },
-    { label: "10Y G-Sec", value: tenY?.ten_year_yield != null ? `${tenY.ten_year_yield.toFixed(2)}%` : "—", change: null, note: repo?.repo_rate != null ? `Repo ${repo.repo_rate.toFixed(2)}%` : "", spark: macroData.slice(-12).map((r) => r.ten_year_yield).filter((x): x is number => x != null) },
+    { label: "USD/INR", value: num(usd?.value, 2), change: null, note: usd ? `as of ${shortDate(usd.date)}` : "", spark: [] },
+    { label: "10Y G-Sec", value: tenY ? `${tenY.value.toFixed(2)}%` : "—", change: null, note: repo ? `Repo ${repo.value.toFixed(2)}%` : "", spark: macroData.slice(-12).map((r) => r.ten_year_yield).filter((x): x is number => x != null) },
   ];
 
   const heatColor = (v: number | null) => {
@@ -367,7 +367,7 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
                   <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${article.sentiment <= -0.5 ? "bg-loss" : article.sentiment >= 0.5 ? "bg-gain" : "bg-slate-300"}`} />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold leading-5 text-slate-900">{article.title}</p>
-                    <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-500">{article.summary}</p>
+                    {article.summary && !article.summary.toLowerCase().startsWith(article.title.toLowerCase().slice(0, 40)) && <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-500">{article.summary}</p>}
                     <p className="mt-1 text-[11px] text-slate-400">{cleanSource(article.source)} · {article.published_date}</p>
                   </div>
                   <ArrowUpRight size={14} className="mt-1 shrink-0 text-slate-300" />
@@ -393,10 +393,10 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
           <Panel flush title="Macro">
             <dl className="divide-y divide-slate-100 text-sm">
               {[
-                ["Policy repo rate", repo?.repo_rate != null ? `${repo.repo_rate.toFixed(2)}%` : "—", repo?.month],
-                ["10-year G-Sec yield", tenY?.ten_year_yield != null ? `${tenY.ten_year_yield.toFixed(2)}%` : "—", tenY?.month],
+                ["Policy repo rate", repo ? `${repo.value.toFixed(2)}%` : "—", repo?.date],
+                ["10-year G-Sec yield", tenY ? `${tenY.value.toFixed(2)}%` : "—", tenY?.date],
                 ["India VIX", num(vixValue, 2), latestVix?.month],
-                ["USD/INR", num(usd?.usd_inr, 2), usd?.month],
+                ["USD/INR", num(usd?.value, 2), usd?.date],
               ].map(([k, v, m]) => (
                 <div key={k} className="flex items-center justify-between px-5 py-2.5">
                   <dt className="text-slate-600">{k}</dt>

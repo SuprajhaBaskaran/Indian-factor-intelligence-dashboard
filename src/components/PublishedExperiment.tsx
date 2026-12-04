@@ -107,8 +107,7 @@ export function PublishedExperiment() {
     </div>
 
     <p className="text-xs leading-5 text-slate-500">
-      Historical backtest of archived monthly returns ({archive.source.split(" · ")[0]}). Model returns include 10 bps per traded side; Nifty 200 is the price index.
-      {warmup > 0 && <> The model held no positions during its regime warm-up ({monthLabel(months[0])} to {monthLabel(months[warmup - 1])}, {warmup} months), which count as 0% in its figures.</>} Past results do not guarantee future returns.
+      After 0.10% costs per trade.{warmup > 0 && <> No positions in the first {warmup} months ({monthLabel(months[0])} to {monthLabel(months[warmup - 1])}) while the model warmed up; they count as 0%.</>} Past results don't guarantee future returns.
     </p>
   </div>;
 }

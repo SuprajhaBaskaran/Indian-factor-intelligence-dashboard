@@ -112,7 +112,7 @@ export function researchConditions(research: HoldingsResearch, cash: number, pre
     if (s.targetWeight === 0) notices.push({
       id: `${s.symbol}-not-picked-${research.modelMonth}`, category: "Model picks", severity: "review", subject: s.symbol,
       title: `${s.symbol} is not in the ${monthText(research.modelMonth)} picks`,
-      detail: `You hold it at ${formatPercent(weight, 1)} of your portfolio. It is not a reason to sell on its own; review it at your next rebalance.`,
+      detail: `${formatPercent(weight, 1)} of your portfolio. Review at your next rebalance.`,
       action: { label: "Open stock", page: "stock-inspector" },
     });
     if (s.drawdown <= DRAWDOWN_THRESHOLD) notices.push({
