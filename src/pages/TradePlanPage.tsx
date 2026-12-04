@@ -17,6 +17,7 @@ import {
 } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 import { importHoldings } from "@/lib/portfolioInputs";
+import { HistoricalModelPlan, ResearchDivider } from "@/components/HoldingsResearch";
 import { getDecisionSnapshot } from "@/lib/product";
 import { getNifty500DataAudit, getPortfolioTargets, getRecommendationUniverses, getStockSymbols, getStocks } from "@/lib/data";
 
@@ -1371,6 +1372,11 @@ export function TradePlanPage() {
           )}
         </div>
       </div>
+
+      {!dataLoading && <>
+        <ResearchDivider title="Historical research plan" detail="The same model applied to the holdings above using dated closes · illustrative, cannot place orders" />
+        <HistoricalModelPlan holdings={holdings} cash={cash} preference={preference} />
+      </>}
     </div>
   );
 }
