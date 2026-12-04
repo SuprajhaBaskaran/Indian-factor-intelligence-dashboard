@@ -9,6 +9,7 @@ import { LineChart } from "@/components/Charts";
 import { Change, Panel, Segmented } from "@/components/Pro";
 import { useArchive, type ArchiveResult } from "@/lib/archiveBacktest";
 import { pctText } from "@/lib/format";
+import { SizeComparisonPanel } from "@/components/SizeScope";
 
 const COLORS = ["#2563eb", "#8b5cf6", "#0f172a", "#94a3b8"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -172,6 +173,8 @@ export function BacktestAnalytics() {
           </table>
         </Panel>
       </div>
+
+      <SizeComparisonPanel />
 
       <p className="text-xs leading-5 text-slate-500">Same archived monthly backtest as the Trust page ({archive.source.split(" · ")[0]}), broken down month by month. Past results do not guarantee future returns.</p>
     </div>

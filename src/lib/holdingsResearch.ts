@@ -5,6 +5,7 @@
  * closes and the latest published monthly model targets in the selected
  * snapshot. It never places orders or changes holdings.
  */
+import { inScope, type SizeScope } from "@/lib/sizeBands";
 import { getDailyStockPrices, getPortfolioTargets, getStocks } from "@/lib/data";
 import { portfolioRules } from "@/lib/portfolioEngine";
 import type { RiskPreference } from "@/lib/portfolioInputs";
@@ -129,9 +130,17 @@ export function buildHoldingsResearch(holdings: ResearchHolding[]): HoldingsRese
 
 export interface PlanRow { stock: ResearchStock; target: number; desired: number; quantity: number; buy: number; sell: number; cost: number }
 
-export function buildResearchPlan(research: HoldingsResearch, cash: number, preference: RiskPreference = "moderate") {
+export function buildResearchPlan(research: HoldingsResearch, cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200") {
   const limits = portfolioRules[preference] ?? portfolioRules.moderate;
-  const universe = [...research.stocks, ...research.candidates];
+  // Narrowing the size band keeps the same invested total: in-band model
+  // weights are scaled up, then capped per stock below. Out-of-band holdings
+  // get no target, so the plan reduces them.
+  const all = [...research.stocks, ...research.candidates];
+  const totalTarget = all.reduce((s, x) => s + x.targetWeight, 0);
+  const keptTarget = all.filter((x) => inScope(x.symbol, scope)).reduce((s, x) => s + x.targetWeight, 0);
+  const scale = keptTarget > 0 ? totalTarget / keptTarget : 0;
+  const universe = all.filter((x) => x.held || inScope(x.symbol, scope))
+    .map((x) => inScope(x.symbol, scope) ? { ...x, targetWeight: x.targetWeight * scale } : { ...x, targetWeight: 0 });
   const nav = research.stocks.reduce((s, x) => s + x.value, cash);
   const friction = (gross: number) => Math.ceil(Math.abs(gross) * RESEARCH_FEE * 100) / 100;
   const reserve = nav * limits.reserve;
@@ -172,5 +181,5 @@ export function buildResearchPlan(research: HoldingsResearch, cash: number, pref
   ];
   const visible = rows.filter((r) => r.stock.held || r.buy > 0)
     .sort((a, b) => Number(b.buy + b.sell > 0) - Number(a.buy + a.sell > 0) || b.quantity * b.stock.close - a.quantity * a.stock.close);
-  return { rows: visible, nav, postNav, totalCost, settled, proceeds, remaining: settled + proceeds, sectors, breaches, limits, reserve };
+  return { rows: visible, nav, postNav, totalCost, settled, proceeds, remaining: settled + proceeds, sectors, breaches, limits, reserve, scope };
 }

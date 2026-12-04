@@ -488,6 +488,11 @@ export function getMonthlyPriceCoverage() {
   return counts;
 }
 
+/** Monthly closes for every tracked stock. */
+export function getAllStockPrices(): readonly StockPricePoint[] {
+  return stockPrices;
+}
+
 export function getStockPrices(symbol: string): StockPricePoint[] {
   const normalized = symbol.replace(/-/g, "").toUpperCase();
   return stockPrices.filter((p) => p.symbol.replace(/-/g, "").toUpperCase() === normalized);

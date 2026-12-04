@@ -3,6 +3,7 @@ import { ArrowRight, FileText, Plus, Search, ShieldCheck, Trash2, Upload, Wallet
 import { useAuth } from "@/lib/auth";
 import { Badge, Card, Metric, SignalBadge, Table } from "@/components/UI";
 import { PageHeader, Segmented } from "@/components/Pro";
+import { SizeScopePicker } from "@/components/SizeScope";
 import { TermTooltip } from "@/components/TermTooltip";
 import { markFreshMoneyIncluded, readUserExperience } from "@/lib/userExperience";
 import {
@@ -615,6 +616,7 @@ export function TradePlanPage() {
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Your saved portfolio could not be loaded ({loadError}). You can still enter details by hand.</div>}
       {saveMessage && <div role="status" className="rounded-lg border border-brand-200 bg-brand-50 p-3 text-sm text-brand-900">{saveMessage}</div>}
       {!dataLoading && !recommendationAvailable && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">This month's model update has not loaded yet. Your inputs can still be saved.</div>}
+      <SizeScopePicker />
 
       <div className={`grid min-w-0 gap-5 ${mode === "fresh" ? "" : "xl:grid-cols-[400px_minmax(0,1fr)] xl:items-start"}`}>
         {/* ── INPUT PANEL ─────────────────────────────────────────────────── */}
