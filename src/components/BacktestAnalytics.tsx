@@ -9,7 +9,7 @@ import { LineChart } from "@/components/Charts";
 import { Change, Panel, Segmented } from "@/components/Pro";
 import { useArchive, type ArchiveResult } from "@/lib/archiveBacktest";
 import { pctText } from "@/lib/format";
-import { Nifty500ComparisonPanel, SizeComparisonPanel } from "@/components/SizeScope";
+import { Nifty500ComparisonPanel } from "@/components/SizeScope";
 
 const COLORS = ["#2563eb", "#8b5cf6", "#0f172a", "#94a3b8"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -174,7 +174,6 @@ export function BacktestAnalytics() {
         </Panel>
       </div>
 
-      <SizeComparisonPanel />
       <Nifty500ComparisonPanel />
 
       <p className="text-xs text-slate-500">Same backtest as Trust, month by month. Past results don't guarantee future returns.</p>

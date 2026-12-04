@@ -3,6 +3,8 @@ import { useArchive } from "@/lib/archiveBacktest";
 import { LineChart } from "@/components/Charts";
 import { formatPercent } from "@/lib/data";
 import { Change, Panel, Segmented } from "@/components/Pro";
+import { useNifty500Model } from "@/lib/nifty500";
+import { pctText } from "@/lib/format";
 
 const COLORS=["#2563eb","#8b5cf6","#0f172a","#94a3b8"];
 const monthLabel=(m:string)=>new Date(m+"-01T00:00:00").toLocaleDateString("en-IN",{month:"short",year:"numeric"});
@@ -18,6 +20,7 @@ function Kpi({label,value,detail,tone}:{label:string;value:string;detail?:ReactN
 export function PublishedExperiment() {
   const {archive,result,failed}=useArchive();
   const [scale,setScale]=useState<"Growth"|"Drawdown">("Growth");
+  const current=useNifty500Model();
   if(!archive||!result) return failed
     ? <p role="status" className="surface-card p-5 text-sm text-slate-600">The archived return series could not be read.</p>
     : <div role="status" aria-label="Loading archived monthly returns" className="grid gap-4 sm:grid-cols-4">{[0,1,2,3].map(i=><div key={i} className="h-24 animate-pulse rounded-lg bg-slate-100"/>)}</div>;
@@ -58,6 +61,14 @@ export function PublishedExperiment() {
         ? <LineChart data={tracks.map(x=>({label:x.label,values:x.curve}))} colors={COLORS} xLabels={["Start",...months]} yFormat={v=>"₹"+v.toFixed(0)}/>
         : <LineChart data={tracks.map((x,i)=>({label:x.label,values:drawdowns[i]}))} colors={COLORS} xLabels={["Start",...months]} yFormat={v=>v.toFixed(0)+"%"}/>}
     </Panel>
+
+    {current?.backtest.nifty200Static&&dynamic.cagr<staticTrack.cagr&&
+      <p className="rounded-md border border-brand-200 bg-brand-50/60 px-4 py-3 text-sm text-slate-700">
+        <span className="font-semibold text-slate-900">This is the original experiment, where dynamic trailed static.</span>{" "}
+        Plans now use a different dynamic rule that beats its fixed version: Nifty 200 {pctText(current.backtest.nifty200Model.cagr,1)} vs {pctText(current.backtest.nifty200Static.cagr,1)} a year,
+        Nifty 500 {pctText(current.backtest.nifty500Model.cagr,1)} vs {pctText(current.backtest.nifty500Static?.cagr??0,1)}.{" "}
+        <a href="/research" className="font-semibold text-brand-700 hover:underline">See Research</a>
+      </p>}
 
     <Panel title="Strategy scorecard" subtitle="Best value in each column is highlighted" flush>
       <div className="overflow-x-auto">

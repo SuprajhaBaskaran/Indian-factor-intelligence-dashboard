@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-Run the factor model on the Nifty 500 and publish its monthly targets.
+Build the published Nifty 500 and Nifty 200 plan targets, and their backtests.
 
-Same recipe as the Nifty 200 model in run_pipeline.py:
-  * Momentum and Low Volatility: the z-score composites of
-    daily_eod_refresh.refresh_factor_scores (12-1 / 6 / 3 month returns;
-    6 / 12 month volatility and the deepest 12-month fall).
-  * Value and Quality: factor_engine.build_factor_scores (winsorised,
-    sector-neutral, coverage rule) on P/E, earnings yield, margin, revenue
-    and earnings growth and borrowings/equity.
-  * Top 30 names per factor, sleeve weights from the published regime
-    allocation for that month, built with portfolio_construction under the
-    same limits (5% per stock, 30% per sector, 20-60 names).
+Rule (both lists): score Momentum (12-1 / 6 / 3 month returns) and Low
+Volatility (6 / 12 month volatility, deepest 12-month fall) as z-scores within
+the list; mix them by the regime model's label for the month (Momentum in Bull
+or Recovery, Low Volatility in Bear or High Volatility, half each otherwise);
+hold the top 50 equally under 5% per stock and 30% per sector. The stock rule
+was chosen on 2016-2020 only; the regime mix was fixed before testing.
+
+For comparison it also rebuilds the previous rule (top 30 per factor across
+Momentum, Value, Quality and Low Volatility, stacked as in run_pipeline.py)
+and the same stocks on a fixed half-and-half mix.
 
 Inputs (the Nifty 500 data bundle, plus the published snapshot):
   * nifty500_membership_pit.csv: monthly members by ISIN, used only once
@@ -27,7 +27,7 @@ Inputs (the Nifty 500 data bundle, plus the published snapshot):
     and public/data/universe/nifty500_extension.json.
 
 usage: python scripts/build_nifty500_model.py <bundle dir>
-writes public/data/universe/nifty500_model.json
+writes public/data/universe/nifty500_model.json and nifty200_model.json
 """
 from __future__ import annotations
 
@@ -61,6 +61,7 @@ def long_path(rel: str) -> Path:
 SNAP = long_path("public/data/snapshots/56864b1c26284e0882478af579a3d1a9")
 EXT = long_path("public/data/universe/nifty500_extension.json")
 OUT = long_path("public/data/universe/nifty500_model.json")
+OUT200 = long_path("public/data/universe/nifty200_model.json")
 LIST = long_path("data_input/nse_index_lists/ind_nifty500list.csv")
 
 TOP_K = 30
@@ -188,6 +189,7 @@ history = wide.notna().cumsum()
 mem = pd.read_csv(bundle / "nifty500_membership_pit.csv", usecols=["year_month", "pit_available_date", "isin", "industry", "rank"])
 mem = mem[mem["rank"] <= 500]
 snapshots = {m: g for m, g in mem.groupby("year_month")}
+rank_of = {k: {isin_entity[i]: int(r) for i, r in zip(g["isin"], g["rank"]) if i in isin_entity} for k, g in snapshots.items()}
 current = list(csv.DictReader(LIST.open(encoding="utf-8")))
 current_isin_entity = {}
 for r in current:
@@ -285,6 +287,37 @@ def zscore(s: pd.Series, higher=True) -> pd.Series:
     return (v - v.mean()) / sd if sd and not math.isnan(sd) else v * np.nan
 
 
+def nifty200_of(m: str, universe: dict[str, str]) -> set[str]:
+    """The Nifty 200 as known at m: the top 200 of the point-in-time list, or today's published Nifty 200 after it ends."""
+    if m > max(snapshots):
+        return {e for e in today200 if e in universe}
+    usable = [k for k in rank_of if k <= m and snapshots[k].pit_available_date.max() <= month_end(m)]
+    return {e for e, r in rank_of[max(usable)].items() if r <= 200} if usable else set()
+
+
+def regime_mix(m: str) -> float:
+    """Share of the score given to Momentum (the rest to Low Volatility), from the regime model's label for month m.
+    Fixed before testing: lean into Momentum when the market is rising, into Low Volatility when it is under stress."""
+    label = allocations[m].get("regime_label") or ""
+    return 1.0 if label in ("Bull / Expansion", "Recovery") else 0.0 if label in ("Bear / Stress", "High Volatility / Risk-Off") else 0.5
+
+
+def mlv_portfolio(ents: list[str], sectors: dict[str, str], mix: float):
+    """The PICKS best on mix x Momentum + (1 - mix) x Low Volatility z-scores, equal weight, same limits."""
+    frame = pd.DataFrame({k: v.loc[m, ents] for k, v in feat.items()})
+    mom = pd.concat([zscore(frame.momentum_12_1), zscore(frame.return_6m), zscore(frame.return_3m)], axis=1).mean(axis=1)
+    lv = pd.concat([zscore(frame.volatility_6m, False), zscore(frame.volatility_12m, False), zscore(frame.max_drawdown_12m)], axis=1).mean(axis=1)
+    top = (mix * mom + (1 - mix) * lv).dropna().sort_values(ascending=False).head(PICKS)
+    alloc = build_target_weights({e: 1.0 for e in top.index}, sectors={e: sectors[e] for e in top.index}, constraints=CONSTRAINTS)
+    return {e: round(w, 6) for e, w in alloc.weights.items() if round(w, 6) > 0}, top
+
+
+today200 = {sym_entity[s["symbol"]] for s in json.loads((SNAP / "stocks.json").read_text()) if s["symbol"] in sym_entity}
+n200_by_month: dict[str, dict[str, float]] = {}
+static_by_month: dict[str, dict[str, float]] = {}
+static200_by_month: dict[str, dict[str, float]] = {}
+latest200: list[dict] = []
+
 # ── Monthly scores, baskets and targets ───────────────────────────────────
 allocations = {a["month"]: a for a in json.loads((SNAP / "factor_allocations.json").read_text()) if a.get("applied_factor_weights")}
 targets_by_month: dict[str, dict[str, float]] = {}
@@ -343,15 +376,25 @@ for m in sorted(allocations):
     # Previous rule, kept for comparison: factor sleeves stacked by allocation.
     alloc = build_target_weights(dict(appetite), sectors={e: sectors[e] for e in appetite}, constraints=CONSTRAINTS)
     previous_by_month[m] = {e: round(w, 6) for e, w in alloc.weights.items() if round(w, 6) > 0}
-    # Published rule: the 50 best on the average of Momentum and Low Volatility,
-    # equal weight, under the same limits. Chosen on 2016-2020 results only and
-    # confirmed on 2021-2026 (see the validation block in the output).
-    mlv = pd.concat([scores["Momentum"].rename("m"), scores["Low Volatility"].rename("v")], axis=1).dropna().mean(axis=1).sort_values(ascending=False).head(PICKS)
-    alloc = build_target_weights({e: 1.0 for e in mlv.index}, sectors={e: sectors[e] for e in mlv.index}, constraints=CONSTRAINTS)
-    tw = {e: round(w, 6) for e, w in alloc.weights.items() if round(w, 6) > 0}
+    # Published rule (Momentum + Low Volatility). Chosen on 2016-2020 results only
+    # and confirmed on 2021-2026 (see the validation block in the output).
+    mix = regime_mix(m)
+    tw, mlv = mlv_portfolio(scored, sectors, mix)
     targets_by_month[m] = tw
+    static_by_month[m] = mlv_portfolio(scored, sectors, 0.5)[0]
+    # Same rule on the Nifty 200 alone, scored within that list.
+    in200 = nifty200_of(m, universe)
+    s200 = [e for e in scored if e in in200]
+    if len(s200) >= 60:
+        tw200, top200 = mlv_portfolio(s200, sectors, mix)
+        n200_by_month[m] = tw200
+        static200_by_month[m] = mlv_portfolio(s200, sectors, 0.5)[0]
+        latest200 = [{"month": m, "symbol": newest[e], "target_weight": w, "factor_sources": ["Momentum"] if mix == 1 else ["Low Volatility"] if mix == 0 else ["Momentum", "Low Volatility"],
+                      "combined_score": round(float(top200[e]), 6), "sector": current_isin_entity.get(e, sectors[e]),
+                      "regime_label": allocations[m].get("regime_label")}
+                     for e, w in sorted(tw200.items(), key=lambda kv: (-kv[1], -float(top200[kv[0]])))]
     latest_rows = [{
-        "month": m, "symbol": newest[e], "target_weight": w, "factor_sources": ["Momentum", "Low Volatility"],
+        "month": m, "symbol": newest[e], "target_weight": w, "factor_sources": ["Momentum"] if mix == 1 else ["Low Volatility"] if mix == 0 else ["Momentum", "Low Volatility"],
         "combined_score": round(float(mlv[e]), 6), "sector": current_isin_entity.get(e, sectors[e]),
         "regime_label": allocations[m].get("regime_label"),
     } for e, w in sorted(tw.items(), key=lambda kv: (-kv[1], -float(mlv[kv[0]])))]
@@ -410,10 +453,13 @@ index_rets = [idx200[add_months(m, 1)] / idx200[m] - 1 for m in common]
 backtest = {
     "months": [add_months(m, 1) for m in common],
     "start": common[0] if common else None,
-    "method": "Each month's targets held from that month-end close to the next, on split-adjusted closes (dividends excluded), less 0.10% per traded side. The Nifty 200 model uses its published targets on the same prices.",
+    "method": "Each month's targets held from that month-end close to the next, on split-adjusted closes (dividends excluded), less 0.10% per traded side. Nifty 200 lines use the real Nifty 200 of each month, except the published one, which uses today's list.",
     "nifty500Model": stats(run(targets_by_month, common), common),
+    "nifty500Static": stats(run(static_by_month, common), common),
     "nifty500Previous": stats(run(previous_by_month, common), common),
-    "nifty200Model": stats(run(n200, common), common),
+    "nifty200Model": stats(run(n200_by_month, common), common),
+    "nifty200Static": stats(run(static200_by_month, common), common),
+    "nifty200Published": stats(run(n200, common), common),
     "nifty500EqualWeight": stats(run(ew, common), common),
     # Same stocks chosen with hindsight: only companies in today's index. The
     # gap to the line above is survivorship bias, which also flatters any
@@ -431,13 +477,21 @@ def split_stats(book):
 
 
 validation = {
-    "rule": f"Top {PICKS} Nifty 500 stocks on the average of Momentum and Low Volatility scores, equal weight, 5% per stock and 30% per sector limits.",
-    "selection": "Construction rules were compared on 2016-2020 only; this one had the best return per unit of risk. 2021-2026 was then used once to confirm it.",
+    "rule": f"Top {PICKS} stocks on Momentum and Low Volatility, mixed by the regime model: Momentum in Bull or Recovery, Low Volatility in Bear or High Volatility, half each when Sideways. Equal weight, 5% per stock, 30% per sector.",
+    "selection": "The stock rule was chosen on 2016-2020 only; the regime mix was fixed before any test. The regime model only labels months from 2020, so most of its evidence is 2021-2026.",
     "trainMonths": [m for m in common if m <= "2020-12"][0:1] + [m for m in common if m <= "2020-12"][-1:],
     "testMonths": [m for m in common if m >= "2021-01"][0:1] + [m for m in common if m >= "2021-01"][-1:],
     "model": split_stats(targets_by_month),
+    "static": split_stats(static_by_month),
     "previous": split_stats(previous_by_month),
     "equalWeight": split_stats(ew),
+}
+ew200 = {m: {e: 1 / len(x) for e in x} for m in common for x in [[e for e in nifty200_of(m, members(m)[0]) if e in wide.columns and not math.isnan(wide.at[m, e])]] if x}
+validation200 = {
+    "model": split_stats(n200_by_month),
+    "static": split_stats(static200_by_month),
+    "published": split_stats(n200),
+    "equalWeight": split_stats(ew200),
 }
 
 latest = coverage[-1] if coverage else {}
@@ -451,6 +505,7 @@ doc = {
                  "reportLagMonths": REPORT_LAG_MONTHS},
     "backtest": backtest,
     "validation": validation,
+    "validation200": validation200,
     "sources": [
         "Membership: Nifty 500 point-in-time reconstruction (third party), used from each list's availability date; current NSE list after Sep 2026.",
         "Prices: NSE daily closes, split-adjusted by joining ISINs and standard split/bonus ratios; recent months from NSE archives.",
@@ -458,10 +513,14 @@ doc = {
     ],
 }
 OUT.write_text(json.dumps(doc, separators=(",", ":")))
+# Small file the dashboard loads at start: the Nifty 200 plan targets on the same rule.
+OUT200.write_text(json.dumps({"generatedAt": doc["generatedAt"], "modelMonth": latest200[0]["month"] if latest200 else None,
+                              "rule": validation["rule"], "regime": allocations[latest200[0]["month"]].get("regime_label") if latest200 else None,
+                              "targets": latest200}, separators=(",", ":")))
 print(json.dumps({
     "modelMonth": doc["modelMonth"], "targets": len(latest_rows), "coverageLatest": latest, "splits": splits_found,
     "months": len(targets_by_month), "backtest": {k: {kk: vv for kk, vv in v.items() if kk != "curve"} for k, v in backtest.items() if isinstance(v, dict)},
     "backtestRange": [backtest["start"], backtest["months"][-1] if backtest["months"] else None],
-    "bytes": OUT.stat().st_size,
+    "bytes": OUT.stat().st_size, "n200Targets": len(latest200), "validation200": validation200,
 }, indent=1))
 
