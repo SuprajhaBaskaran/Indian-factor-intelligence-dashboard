@@ -227,7 +227,7 @@ export function RegimePage() {
       </div>
 
       {/* Transition Matrix + Performance */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className={`grid grid-cols-1 gap-6 ${perf.length > 0 ? "lg:grid-cols-2" : ""}`}>
         <Card title="Regime Transition Matrix" subtitle="Probability of transitioning from one regime to another">
           <Heatmap
             rows={shortLabels}
@@ -237,7 +237,7 @@ export function RegimePage() {
           />
         </Card>
 
-        <Card title="Performance by Regime" subtitle="Dynamic strategy returns in each regime">
+        {perf.length > 0 && <Card title="Performance by Regime" subtitle="Dynamic strategy returns in each regime">
           <Table
             columns={[
               { key: "regime_label", label: "Regime" },
@@ -254,7 +254,7 @@ export function RegimePage() {
             }))}
             maxHeight="300px"
           />
-        </Card>
+        </Card>}
       </div>
 
       {/* Full Regime History */}

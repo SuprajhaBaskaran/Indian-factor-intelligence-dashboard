@@ -183,6 +183,11 @@ export function getDailyStockPrices(symbol: string) {
   return dailyPrices.filter((row) => row.symbol === symbol);
 }
 
+/** Every retained daily price row, for market-wide summaries. */
+export function getAllDailyStockPrices(): readonly DailyPricePoint[] {
+  return dailyPrices;
+}
+
 let dashboardLoad: Promise<void> | null = null;
 let basketLoad: {snapshot: SelectedSnapshot | null; promise: Promise<void>} | null = null;
 

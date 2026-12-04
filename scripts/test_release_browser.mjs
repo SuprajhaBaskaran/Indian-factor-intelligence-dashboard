@@ -134,11 +134,11 @@ try {
   await fill.page.getByRole("button",{name:"Market",exact:true}).click();
   await fill.page.getByText(/Sector/i).first().waitFor();
   await fill.page.getByRole("button",{name:"Research",exact:true}).click();
-  await fill.page.getByText("Model explanation",{exact:true}).waitFor();
+  await fill.page.getByText("Growth of ₹100",{exact:true}).waitFor();
   assert.equal(await fill.page.getByRole("button",{name:"Model Integrity",exact:true}).count(),0);
-  await fill.page.getByRole("button",{name:"Regime Analysis",exact:true}).click();
-  await fill.page.getByRole("button",{name:"Allocation Diagnostics",exact:true}).click();
-  await fill.page.getByRole("button",{name:"Factor Analysis",exact:true}).click();
+  await fill.page.getByRole("button",{name:"Market regimes",exact:true}).click();
+  await fill.page.getByRole("button",{name:"Allocation",exact:true}).click();
+  await fill.page.getByRole("button",{name:"Factors",exact:true}).click();
   await fill.page.getByRole("heading",{name:"Factor Dashboard"}).waitFor();
   await fill.page.getByText("Loading factor basket history…").waitFor({state:"hidden"});
   assert.equal(fill.requested.filter(key=>key.endsWith("/factor_baskets.json")).length,1);
@@ -147,7 +147,7 @@ try {
   await fill.page.getByText(/Compare 360ONE with/).waitFor();
   await fill.page.getByRole("button",{name:"Trust",exact:true}).click();
   await fill.page.getByText("0 common verified outer periods").waitFor();
-  await fill.page.getByText("Original published research baseline").waitFor();
+  await fill.page.getByText("Strategy scorecard",{exact:true}).waitFor();
   await fill.page.getByRole("button",{name:"My Plan",exact:true}).click();
   await fill.page.getByText(/Historical model-based plan/).first().waitFor();
   await screenshot(fill.page,"INVESTOR_PLAN_FIXTURE");
@@ -184,7 +184,7 @@ try {
   const baseline=await context({width:1000,height:800},true,false,"baseline");
   await baseline.open("/trust");
   await baseline.page.getByText(/Published historical baseline/).waitFor();
-  await baseline.page.getByText("Original published research baseline").waitFor();
+  await baseline.page.getByText("Strategy scorecard",{exact:true}).waitFor();
   assert.equal(await baseline.page.getByText(/0 common verified outer periods/).count(),0);
   await baseline.c.close();
   console.log("PASS baseline-only startup is visibly labeled and cannot display corrected coverage");
@@ -293,16 +293,12 @@ try {
     await capture(admin.page,"09-admin");
     await admin.page.getByRole("navigation").getByRole("button",{name:"Research",exact:true}).click();
     for(const [label,heading,file] of [
-      ["Research overview","Model explanation","overview"],
-      ["Regime Analysis","Regime Dashboard","regime"],
-      ["Factor Analysis","Factor Dashboard","factors"],
-      ["Allocation Diagnostics","Allocation Dashboard","allocation"],
-      ["News & Narrative","Financial News Intelligence","news"],
-      ["Backtest Diagnostics","No backtest data available.","backtest"],
-      ["Model Integrity","Model Integrity","integrity"],
-      ["Model Report","LangGraph Model Report","model-report"],
-      ["Universe Audit","Nifty 500 Expansion Audit","universe"],
-      ["Signal History","Stock Signal Chart","signals"],
+      ["Backtest","Growth of ₹100","backtest"],
+      ["Market regimes","Regime Dashboard","regime"],
+      ["Factors","Factor Dashboard","factors"],
+      ["Allocation","Allocation Dashboard","allocation"],
+      ["Model Integrity Admin","Model Integrity","integrity"],
+      ["Model Report Admin","LangGraph Model Report","model-report"],
       ["Simulation","Historical Simulation Replay","simulation"],
     ]){
       await admin.page.getByRole("button",{name:label,exact:true}).first().click();
