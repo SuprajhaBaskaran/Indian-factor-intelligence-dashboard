@@ -160,6 +160,17 @@ export function StockInspectorPage() {
         {universe && <p className="text-xs text-slate-500">Prices to {day(universe.last)} · picks for {monthName(modelMonth)}</p>}
       </div>
 
+      <div role="note" aria-label="Stock universes" className="surface-card grid gap-3 p-4 text-sm md:grid-cols-2">
+        <div className="flex gap-3">
+          <span className="pill pill-brand h-fit shrink-0">Nifty 200</span>
+          <p className="text-slate-600"><span className="font-semibold text-slate-900">Model picks and My Plan use the Nifty 200.</span> The full factor model (value, quality, momentum, low volatility) scores the {stockNames.length} tracked Nifty 200 stocks and picks {picks.length} for {monthName(modelMonth) || "this month"}.</p>
+        </div>
+        <div className="flex gap-3">
+          <span className="pill pill-neutral h-fit shrink-0">Nifty 500</span>
+          <p className="text-slate-600"><span className="font-semibold text-slate-900">Nifty 500 is for discovery only.</span> The {n500Rows.length} names under "Nifty 500 ranked" use a simpler price-only ranking (momentum, volatility, drawdown). They are leads to research, not model picks.</p>
+        </div>
+      </div>
+
       <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
         {/* Screener list */}
         <aside className="surface-card flex max-h-[calc(100vh-8rem)] flex-col overflow-hidden lg:sticky lg:top-20">

@@ -2,7 +2,6 @@ import { Card, StatCard, RegimeBadge, Table } from "@/components/UI";
 import { LineChart, Heatmap, BarChart } from "@/components/Charts";
 import {
   getRegimePredictions,
-  getRegimeSeparation,
   getRegimeTransitionMatrix,
   getRegimePerformance,
   formatPercent,
@@ -36,7 +35,6 @@ export function RegimePage() {
   }
 
   const xLabels = regimes.map((r) => r.month);
-  const separation = getRegimeSeparation();
 
   /**
    * Warm-up months the walk-forward model could not score.
@@ -168,27 +166,6 @@ export function RegimePage() {
           color="slate"
         />
       </div>
-
-      {separation && (
-        <div
-          className={`rounded-xl border px-4 py-3 text-sm ${
-            separation.clusters_separate_returns
-              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
-              : "border-amber-200 bg-amber-50 text-amber-900"
-          }`}
-        >
-          <p className="font-semibold">
-            {separation.available === false ? "Forward-return diagnostic unavailable" : "Exploratory regime separation"}
-          </p>
-          <p className="mt-1">
-            {separation.available === false
-              ? separation.reason
-              : `Observations ${separation.observations}. F = ${separation.f_statistic?.toFixed(3)}. ${separation.p_value == null
-                  ? "This is the published baseline diagnostic."
-                  : `p = ${separation.p_value.toFixed(3)}. ANOVA assumes independent observations with equal variance.`}`}
-          </p>
-        </div>
-      )}
 
       {/* Probability Chart */}
       <Card title="Regime Probability Timeline" subtitle="GMM cluster probabilities over time">

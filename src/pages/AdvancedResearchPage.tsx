@@ -3,20 +3,18 @@ import { useAuth } from "@/lib/auth";
 import { PageHeader } from "@/components/Pro";
 import { RegimePage } from "./RegimePage";
 import { FactorPage } from "./FactorPage";
-import { AllocationPage } from "./AllocationPage";
 import { BacktestPage } from "./BacktestPage";
 import { ModelIntegrityPage } from "./ModelIntegrityPage";
 import { ModelReportPage } from "./ModelReportPage";
 import { SimulationPage } from "./SimulationPage";
 
-type ResearchSection = "backtest" | "simulation" | "regime" | "factors" | "allocation" | "integrity" | "model-report";
+type ResearchSection = "backtest" | "simulation" | "regime" | "factors" | "integrity" | "model-report";
 
 const SECTIONS: { id: ResearchSection; label: string; description: string; admin?: boolean }[] = [
-  { id: "backtest", label: "Backtest", description: "Equity curves, drawdowns, monthly returns and the full performance summary" },
+  { id: "backtest", label: "Backtest", description: "Month-by-month returns, rolling returns, the spread of outcomes and the deepest falls" },
   { id: "simulation", label: "Simulation", description: "Replay the strategy month by month and see what it would have bought and sold" },
   { id: "regime", label: "Market regimes", description: "How the model classifies the market each month and how often it switches" },
   { id: "factors", label: "Factors", description: "Returns, correlations and risk of the momentum, value, quality and low-volatility baskets" },
-  { id: "allocation", label: "Allocation", description: "How factor weights changed over time and what each rebalance decided" },
   { id: "integrity", label: "Model Integrity", description: "Run fingerprint, assumptions and determinism checks", admin: true },
   { id: "model-report", label: "Model Report", description: "Universe coverage and data inventory", admin: true },
 ];
@@ -46,7 +44,6 @@ export function AdvancedResearchPage() {
       {section === "simulation" && <SimulationPage />}
       {section === "regime" && <RegimePage />}
       {section === "factors" && <FactorPage />}
-      {section === "allocation" && <AllocationPage />}
       {isAdmin && section === "integrity" && <ModelIntegrityPage />}
       {isAdmin && section === "model-report" && <ModelReportPage />}
     </div>

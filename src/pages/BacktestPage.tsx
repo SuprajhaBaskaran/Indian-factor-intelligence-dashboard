@@ -1,4 +1,4 @@
-import { PublishedExperiment } from "@/components/PublishedExperiment";
+import { BacktestAnalytics } from "@/components/BacktestAnalytics";
 import { Card, Table, RegimeBadge } from "@/components/UI";
 import { LineChart, Heatmap, BarChart } from "@/components/Charts";
 import { BacktestReliability } from "@/components/BacktestReliability";
@@ -58,13 +58,13 @@ const STRATEGY_BLURB: Record<string, string> = {
 };
 
 export function BacktestPage() {
-  if((import.meta.env.VITE_HISTORICAL_PRESENTATION === "1" || import.meta.env.VITE_RELEASE_BASELINE === "1")) return <PublishedExperiment />;
+  if((import.meta.env.VITE_HISTORICAL_PRESENTATION === "1" || import.meta.env.VITE_RELEASE_BASELINE === "1")) return <BacktestAnalytics />;
   const btPortfolio = getBacktestPortfolio();
   const summaries = getBacktestSummary();
   const stockSummary = getStockLevelSummary() as { path_complete?: boolean; omitted_periods?: string[]; period_statistics_scope?: string } | null;
   const regimePerf = getRegimePerformance();
 
-  if (btPortfolio.length === 0) return <PublishedExperiment />;
+  if (btPortfolio.length === 0) return <BacktestAnalytics />;
 
   // Equity curves
   const dynCurve = btPortfolio.filter((b) => b.strategy_name === STRATEGIES[0]);
