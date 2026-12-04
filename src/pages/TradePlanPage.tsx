@@ -60,6 +60,11 @@ function holdingsToText(rows: UserHolding[]): string {
   return rows.map((row) => [row.symbol,row.quantity,row.avgPrice??"",row.isin??""].join(",")).join("\n");
 }
 
+/** Rows added with "Add holding row" and not yet filled in are drafts, not errors. */
+function withoutBlankRows(text: string): string {
+  return text.split(/\r?\n/).map((line) => line.split(",").every((cell, i) => !cell.trim() || (i === 1 && Number(cell) === 0)) ? "" : line).join("\n");
+}
+
 function createBlankHoldingRows(rows: UserHolding[]): UserHolding[] {
   return rows.length ? rows : [{ symbol: "", quantity: 0, avgPrice: undefined }];
 }
@@ -274,7 +279,7 @@ export function TradePlanPage() {
     setRecommendationGenerated(false);
   }, [cashText, additionalCashText, minimumTradeText, mode]);
 
-  const holdings = useMemo(() => importHoldings(holdingsText).holdings, [holdingsText]);
+  const holdings = useMemo(() => importHoldings(withoutBlankRows(holdingsText)).holdings, [holdingsText]);
   const hasHoldings = holdings.length > 0;
   const manualRows = useMemo(() => parseHoldingEditorRows(holdingsText), [holdingsText]);
   const cash = Number(cashText || "0");
@@ -282,7 +287,7 @@ export function TradePlanPage() {
   const planCash = cash + additionalCash;
   const normalizedPlanCashText = String(Number(planCash.toFixed(2)));
   const minimumTradeValue = Number(minimumTradeText || "1000");
-  const holdingIssues = importHoldings(holdingsText).rejected.map(r=>`Row ${r.row} · ${reasonLabel(r.reason)}`);
+  const holdingIssues = importHoldings(withoutBlankRows(holdingsText)).rejected.map(r=>`Row ${r.row} · ${reasonLabel(r.reason)}`);
   const invalidDraft = holdingIssues.length > 0 || !Number.isFinite(cash) || cash < 0 || !Number.isFinite(additionalCash) || additionalCash < 0;
 
   const preview = useMemo(() => buildTradePlan(holdings, invalidDraft ? NaN : planCash, minimumTradeValue, preference, portfolioVersion), [holdings, planCash, minimumTradeValue, preference, portfolioVersion, invalidDraft]);
@@ -473,7 +478,7 @@ export function TradePlanPage() {
     })) : [], [filter, hasHoldings, preview.rows]);
 
   const handleSave = async () => {
-    const input = importHoldings(holdingsText);
+    const input = importHoldings(withoutBlankRows(holdingsText));
     if (dataLoading || loadError || invalidDraft || input.rejected.length) {
       setSaveMessage("Valid loaded portfolio data is required before saving."); return;
     }
@@ -537,6 +542,11 @@ export function TradePlanPage() {
 
   const addManualRow = () => {
     setHoldingsText(holdingsToText([...manualRows, { symbol: "", quantity: 0, avgPrice: undefined }]));
+    window.setTimeout(() => {
+      const input = document.querySelector<HTMLInputElement>("#holding-rows tr:last-child input");
+      input?.scrollIntoView({ block: "center", behavior: "smooth" });
+      input?.focus({ preventScroll: true });
+    }, 0);
   };
 
   const acceptImport = (result: ReturnType<typeof importHoldings>) => {
@@ -564,8 +574,10 @@ export function TradePlanPage() {
 
   const handleExport = () => {
     const latest=currentAssessment();
-    const eligibleRows=latest.rows.filter(r=>r.finalTradeQuantity!==0);
-    if (latest.intelligence.proposalEligible && eligibleRows.length) downloadTextFile("personalized_trade_plan.csv", tradePlanToCsv(eligibleRows));
+    if (!latest.rows.length) return;
+    const rank=(r:typeof latest.rows[number])=>r.finalTradeQuantity!==0?0:1;
+    const rows=[...latest.rows].sort((a,b)=>rank(a)-rank(b)||a.symbol.localeCompare(b.symbol));
+    downloadTextFile(`monthly_positional_view_${new Date().toISOString().slice(0,10)}.csv`, tradePlanToCsv(rows));
   };
 
   const handleCopy = async () => {
@@ -775,13 +787,13 @@ export function TradePlanPage() {
                         <th className="px-3 py-2 text-center"></th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="holding-rows">
                       {manualRows.map((row, index) => (
                         <tr key={`holding-row-${index}`} className="border-t border-slate-100">
                           <td className="px-3 py-2">
                             <HoldingSymbolInput
                               value={row.symbol}
-                              placeholder={`Try ${modelExampleSymbols[index % Math.max(1, modelExampleSymbols.length)] || "RELIANCE"}`}
+                              placeholder={`Search, e.g. ${modelExampleSymbols[index % Math.max(1, modelExampleSymbols.length)] || "RELIANCE"}`}
                               onChange={(value) => updateManualRow(index, { symbol: value })}
                               onSelect={(symbol) => updateManualRow(index, { symbol })}
                               options={holdingSymbolOptions}
@@ -792,7 +804,7 @@ export function TradePlanPage() {
                               value={row.quantity || ""}
                               onChange={(event) => updateManualRow(index, { quantity: Number(event.target.value) || 0 })}
                               className="w-full rounded-md border border-slate-300 px-2 py-2 text-right text-sm font-semibold"
-                              placeholder="10"
+                              placeholder="Qty"
                             />
                           </td>
                           <td className="px-3 py-2">
@@ -800,7 +812,7 @@ export function TradePlanPage() {
                               value={row.avgPrice || ""}
                               onChange={(event) => updateManualRow(index, { avgPrice: Number(event.target.value) || undefined })}
                               className="w-full rounded-md border border-slate-300 px-2 py-2 text-right text-sm font-semibold"
-                              placeholder="420"
+                              placeholder="Avg ₹"
                             />
                           </td>
                           <td className="px-3 py-2 text-center">
@@ -1234,10 +1246,10 @@ export function TradePlanPage() {
                   emptyMessage={filter === "ACTIONS" ? "No actionable trades for the current model gate." : "No records are available for this filter."}
                 />
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  <button onClick={handleExport} disabled={!preview.intelligence.proposalEligible || !executableRows.length} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <button type="button" onClick={handleExport} disabled={!preview.rows.length} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
                     Export CSV
                   </button>
-                  <button onClick={handleCopy} disabled={!preview.intelligence.proposalEligible || !executableRows.length} className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  <button type="button" onClick={handleCopy} disabled={!preview.intelligence.proposalEligible || !executableRows.length} title={!preview.intelligence.proposalEligible || !executableRows.length ? "No trades to copy this month" : undefined} className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
                     Copy Trades <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>

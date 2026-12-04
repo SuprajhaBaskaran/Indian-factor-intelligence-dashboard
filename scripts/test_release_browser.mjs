@@ -134,10 +134,9 @@ try {
   await fill.page.getByRole("button",{name:"Market",exact:true}).click();
   await fill.page.getByText(/Sector/i).first().waitFor();
   await fill.page.getByRole("button",{name:"Research",exact:true}).click();
-  await fill.page.getByText("Growth of ₹100",{exact:true}).waitFor();
+  await fill.page.getByText("Monthly returns",{exact:true}).waitFor();
   assert.equal(await fill.page.getByRole("button",{name:"Model Integrity",exact:true}).count(),0);
   await fill.page.getByRole("button",{name:"Market regimes",exact:true}).click();
-  await fill.page.getByRole("button",{name:"Allocation",exact:true}).click();
   await fill.page.getByRole("button",{name:"Factors",exact:true}).click();
   await fill.page.getByRole("heading",{name:"Factor Dashboard"}).waitFor();
   await fill.page.getByText("Loading factor basket history…").waitFor({state:"hidden"});
@@ -293,10 +292,9 @@ try {
     await capture(admin.page,"09-admin");
     await admin.page.getByRole("navigation").getByRole("button",{name:"Research",exact:true}).click();
     for(const [label,heading,file] of [
-      ["Backtest","Growth of ₹100","backtest"],
+      ["Backtest","Monthly returns","backtest"],
       ["Market regimes","Regime Dashboard","regime"],
       ["Factors","Factor Dashboard","factors"],
-      ["Allocation","Allocation Dashboard","allocation"],
       ["Model Integrity Admin","Model Integrity","integrity"],
       ["Model Report Admin","LangGraph Model Report","model-report"],
       ["Simulation","Historical Simulation Replay","simulation"],
