@@ -184,8 +184,8 @@ export function getDailyStockPrices(symbol: string) {
   return rows.length || !universeExtension ? rows : universeExtension.daily.filter((row) => row.symbol === symbol);
 }
 
-/* ── Nifty LargeMidcap 250 extension ─────────────────────────────────────
- * Prices for LargeMidcap 250 stocks outside the model's Nifty 200 universe,
+/* ── Nifty 500 / LargeMidcap 250 extension ──────────────────────────────
+ * Prices for Nifty 500 and LargeMidcap 250 stocks outside the model's Nifty 200 universe,
  * collected from NSE's public price archives. Kept apart from the verified
  * snapshot and loaded on demand: per-stock lookups fall back to it, while
  * market-wide summaries and the model keep using the snapshot only. */
@@ -195,7 +195,8 @@ export interface UniverseExtension {
   source: string;
   members: string[];                                         // every LargeMidcap 250 symbol
   midcap150: string[];
-  stocks: { symbol: string; name: string; industry: string }[]; // the stocks added here
+  nifty500: string[];
+  stocks: { symbol: string; name: string; industry: string; lm250: boolean }[]; // the stocks added here
   monthly: StockPricePoint[];
   daily: DailyPricePoint[];
 }
@@ -207,13 +208,13 @@ export function getUniverseExtension(): UniverseExtension | null {
 }
 
 export function loadUniverseExtension(): Promise<UniverseExtension | null> {
-  universeExtensionLoad ??= fetch("/data/universe/largemidcap250.json")
-    .then((r) => r.ok ? r.json() as Promise<{ generatedAt: string; listsDate: string; source: string; members: string[]; midcap150: string[];
+  universeExtensionLoad ??= fetch("/data/universe/nifty500_extension.json")
+    .then((r) => r.ok ? r.json() as Promise<{ generatedAt: string; listsDate: string; source: string; members: string[]; midcap150: string[]; nifty500: string[];
       stocks: UniverseExtension["stocks"]; monthly: Record<string, [string, number, number | null][]>; daily: Record<string, [string, number, number, number, number, number][]> }> : null)
     .then((raw) => {
       if (!raw) return null;
       universeExtension = {
-        generatedAt: raw.generatedAt, listsDate: raw.listsDate, source: raw.source, members: raw.members, midcap150: raw.midcap150, stocks: raw.stocks,
+        generatedAt: raw.generatedAt, listsDate: raw.listsDate, source: raw.source, members: raw.members, midcap150: raw.midcap150, nifty500: raw.nifty500, stocks: raw.stocks,
         monthly: Object.entries(raw.monthly).flatMap(([symbol, rows]) => rows.map(([month, close, volume]) => ({ month, symbol, open: null, high: null, low: null, close, adjusted_close: null, volume }))),
         daily: Object.entries(raw.daily).flatMap(([symbol, rows]) => rows.map(([session_date, open, high, low, close, volume]) => ({ symbol, session_date, open, high, low, close, volume }))),
       };
