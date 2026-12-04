@@ -238,12 +238,13 @@ export interface Nifty500Model {
   coverage: { latest: { month: string; members: number; priced: number; modelled: number; membership: string }; splitsAdjusted: number; pricesThrough: string; reportLagMonths: number };
   backtest: {
     months: string[]; start: string; method: string;
-    nifty500Model: Nifty500Track; nifty500Previous?: Nifty500Track; nifty200Model: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
+    nifty500Model: Nifty500Track; nifty500Static?: Nifty500Track; nifty500Previous?: Nifty500Track; nifty200Model: Nifty500Track; nifty200Static?: Nifty500Track; nifty200Published?: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
   };
   validation?: {
     rule: string; selection: string; trainMonths: string[]; testMonths: string[];
-    model: Nifty500Split; previous: Nifty500Split; equalWeight: Nifty500Split;
+    model: Nifty500Split; static?: Nifty500Split; previous: Nifty500Split; equalWeight: Nifty500Split;
   };
+  validation200?: { model: Nifty500Split; static: Nifty500Split; published: Nifty500Split; equalWeight: Nifty500Split };
   sources: string[];
 }
 let nifty500Model: Nifty500Model | null = null;
@@ -265,6 +266,27 @@ export function loadNifty500Model(): Promise<Nifty500Model | null> {
 /** Latest Nifty 500 model targets, shaped like the published Nifty 200 ones. */
 export function getNifty500Targets(): (PortfolioTarget & { sector: string })[] {
   return (nifty500Model?.targets ?? []).map((t) => ({ ...t, allocation_method: "constrained_water_fill" }));
+}
+
+/* ── Nifty 200 plan targets ─────────────────────────────────────────────
+ * The regime-driven Momentum + Low Volatility rule on the Nifty 200, built by
+ * scripts/build_nifty500_model.py. It replaces the snapshot's rows for its
+ * month, keeping that month's status fields; earlier months stay as published. */
+export interface Nifty200Plan { generatedAt: string; modelMonth: string; rule: string; regime: string | null; targets: (Omit<PortfolioTarget, "allocation_method"> & { sector: string })[] }
+let nifty200Plan: Nifty200Plan | null = null;
+export function getNifty200Plan(): Nifty200Plan | null { return nifty200Plan; }
+
+function withNifty200Plan(rows: PortfolioTarget[], plan: Nifty200Plan | null): PortfolioTarget[] {
+  const latest = rows.at(-1)?.month ?? "";
+  if (!plan?.targets.length || plan.modelMonth < latest) { nifty200Plan = null; return rows; }
+  nifty200Plan = plan;
+  // Status fields of that month (decision status, cut-off dates), not its picks.
+  const meta = Object.fromEntries(Object.entries(rows.find((r) => r.month === plan.modelMonth) ?? {})
+    .filter(([k]) => !["symbol", "target_weight", "factor_sources", "combined_score", "sector", "cash_residual"].includes(k)));
+  return [
+    ...rows.filter((r) => r.month !== plan.modelMonth),
+    ...plan.targets.map((t) => ({ ...meta, ...t, allocation_method: "regime_mix_equal_weight" }) as PortfolioTarget),
+  ];
 }
 
 /** Every retained daily price row, for market-wide summaries. */
@@ -299,6 +321,8 @@ export function loadFactorBasketHistory(): Promise<void> {
 }
 
 async function loadSelectedDashboard(): Promise<void> {
+  const plan200Load = fetch("/data/universe/nifty200_model.json")
+    .then((r) => r.ok ? r.json() as Promise<Nifty200Plan> : null).catch(() => null);
   const snapshot = await selectSnapshot();
   async function fetchDataFile<T>(name: string): Promise<T> {
     const entry = snapshot?.manifest.artifacts[name];
@@ -412,7 +436,7 @@ async function loadSelectedDashboard(): Promise<void> {
   factorDiagnostics = factorDiagnosticsJson;
   allocations = allocationsJson;
   decisions = decisionsJson;
-  portfolioTargets = portfolioTargetsJson;
+  portfolioTargets = withNifty200Plan(portfolioTargetsJson, await plan200Load);
   rebalanceTrades = rebalanceTradesJson;
   signalEvents = signalEventsJson;
   stockPrices = stockPricesJson;
