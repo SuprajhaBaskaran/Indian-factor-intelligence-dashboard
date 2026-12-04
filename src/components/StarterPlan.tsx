@@ -5,6 +5,8 @@ import { getStocks } from "@/lib/data";
 import { RESEARCH_FEE } from "@/lib/holdingsResearch";
 import type { RiskPreference } from "@/lib/portfolioInputs";
 import { buildStarterPlan, starterProfiles } from "@/lib/starterPlan";
+import { SizeTag } from "@/components/Pro";
+import { SIZE_SCOPES, useSizeScope } from "@/lib/sizeBands";
 
 const inr = (n: number, digits = 0) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
@@ -13,7 +15,9 @@ const day = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-
 export function StarterPlan({ cash, preference: saved = "moderate", onRecordBought }:
   { cash: number; preference?: RiskPreference; onRecordBought?: (rows: { symbol: string; quantity: number; avgPrice: number }[]) => void }) {
   const [preference, setPreference] = useState<RiskPreference>(saved);
-  const plan = useMemo(() => buildStarterPlan(cash, preference), [cash, preference]);
+  const [scope] = useSizeScope();
+  const plan = useMemo(() => buildStarterPlan(cash, preference, scope), [cash, preference, scope]);
+  const scopeLabel = SIZE_SCOPES.find((o) => o.value === scope)!.label.toLowerCase();
   const names = useMemo(() => new Map(getStocks().filter((s) => s.name && s.name !== s.symbol).map((s) => [s.symbol, s.name])), []);
   const [copied, setCopied] = useState(false);
 
@@ -43,7 +47,7 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
             <span className="grid h-9 w-9 place-items-center rounded-md bg-brand-600 text-white"><Sparkles size={17} /></span>
             <div>
               <h3 className="text-base font-semibold text-slate-900">Your starter plan</h3>
-              <p className="text-xs text-slate-500">{plan.rows.length} stocks from the {plan.modelMonth} model picks · {plan.profile.label}: {plan.profile.description} · prices as of {day(plan.priceDate)}</p>
+              <p className="text-xs text-slate-500">{plan.rows.length} stocks from the {plan.modelMonth} model picks ({scopeLabel}) · {plan.profile.label}: {plan.profile.description} · prices as of {day(plan.priceDate)}</p>
             </div>
           </div>
           <div role="radiogroup" aria-label="Risk profile" className="inline-flex rounded-md border border-slate-200 bg-white p-0.5">
@@ -94,7 +98,7 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
             { key: "why", label: "Why this stock" },
           ]}
           data={plan.rows.map((r) => ({
-            stock: <div><span className="font-semibold text-slate-900">{r.stock.symbol}</span><p className="max-w-[14rem] truncate text-xs text-slate-500">{names.get(r.stock.symbol) ?? ""}{names.get(r.stock.symbol) ? " · " : ""}{r.stock.sector}</p></div>,
+            stock: <div><span className="flex items-center gap-1.5 font-semibold text-slate-900">{r.stock.symbol}<SizeTag symbol={r.stock.symbol} /></span><p className="max-w-[14rem] truncate text-xs text-slate-500">{names.get(r.stock.symbol) ?? ""}{names.get(r.stock.symbol) ? " · " : ""}{r.stock.sector}</p></div>,
             price: inr(r.price, 2),
             shares: <span className="font-semibold">{r.shares}</span>,
             ...Object.fromEntries(plan.stages.map((s) => [`s${s.index}`, r.stages[s.index - 1] ? <span className={s.index === 1 ? "font-semibold text-brand-700" : ""}>{r.stages[s.index - 1]}</span> : <span className="text-slate-300">—</span>])),

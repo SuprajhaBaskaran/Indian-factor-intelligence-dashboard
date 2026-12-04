@@ -4,6 +4,7 @@ import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, ListOrdered, Sea
 import { Card, Metric, SignalBadge, Table } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
 import { StockComparison } from "@/components/StockComparison";
+import { SizeTag } from "@/components/Pro";
 import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory } from "@/lib/data";
 import { formatCurrency } from "@/lib/product";
 import { buildHoldingsResearch } from "@/lib/holdingsResearch";
@@ -40,6 +41,7 @@ export function StockInspectorPage() {
 
   const priceCoverage = getMonthlyPriceCoverage();
   const stockNames = getStocks();
+  const tracked = useMemo(() => new Set(stockNames.map((s) => s.symbol)), [stockNames]);
   const nifty500Audit = getNifty500DataAudit();
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
@@ -163,7 +165,7 @@ export function StockInspectorPage() {
       <div role="note" aria-label="Stock universes" className="surface-card grid gap-3 p-4 text-sm md:grid-cols-2">
         <div className="flex gap-3">
           <span className="pill pill-brand h-fit shrink-0">Nifty 200</span>
-          <p className="text-slate-600"><span className="font-semibold text-slate-900">Model picks and My Plan use the Nifty 200.</span> The full factor model (value, quality, momentum, low volatility) scores the {stockNames.length} tracked Nifty 200 stocks and picks {picks.length} for {monthName(modelMonth) || "this month"}.</p>
+          <p className="text-slate-600"><span className="font-semibold text-slate-900">Model picks and My Plan use the Nifty 200.</span> The full factor model (value, quality, momentum, low volatility) scores the {stockNames.length} tracked Nifty 200 stocks and picks {picks.length} for {monthName(modelMonth) || "this month"}. Tags show company size: <SizeTag symbol="RELIANCE" /> and<span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">Top 100</span> are large companies, <span className="rounded bg-amber-50 px-1.5 py-px text-[10px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Mid</span> are mid-sized. In My Plan you can limit picks to the biggest 50 or 100.</p>
         </div>
         <div className="flex gap-3">
           <span className="pill pill-neutral h-fit shrink-0">Nifty 500</span>
@@ -198,7 +200,7 @@ export function StockInspectorPage() {
               <button key={r.symbol} type="button" role="option" aria-selected={normalized === r.symbol} onClick={() => choose(r.symbol)}
                 className={`flex w-full items-center gap-3 border-l-2 px-3 py-2 text-left transition-colors ${normalized === r.symbol ? "border-brand-600 bg-brand-50/70" : "border-transparent hover:bg-slate-50"}`}>
                 <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}</p>
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}{tracked.has(r.symbol) && <SizeTag symbol={r.symbol} />}</p>
                   <p className="truncate text-[11px] text-slate-500">{r.name && r.name !== r.symbol ? `${r.name} · ` : ""}{r.sector || "—"}</p>
                 </div>
                 {r.right}
@@ -217,6 +219,7 @@ export function StockInspectorPage() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-2xl font-semibold tracking-tight text-slate-900">{normalized}</h3>
+                  {tracked.has(normalized) ? <SizeTag symbol={normalized} className="text-[11px]" /> : <span className="pill pill-neutral">Nifty 500 only</span>}
                   {stat && stat.targetWeight > 0 && <span className="pill pill-gain">In model picks</span>}
                   {held && <span className="pill pill-brand">You hold {held.quantity}</span>}
                   {riskLabel && <span className={`pill ${riskLabel.tone}`}>{riskLabel.text}</span>}

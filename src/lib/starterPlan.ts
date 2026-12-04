@@ -7,6 +7,7 @@
  * depends on the risk choice and the current market stance. It is an
  * illustrative research plan and never places orders.
  */
+import { inScope, type SizeScope } from "@/lib/sizeBands";
 import { getLatestDecision, getLatestRegime } from "@/lib/data";
 import { buildHoldingsResearch, RESEARCH_FEE, RESEARCH_MINIMUM_ORDER, type ResearchStock } from "@/lib/holdingsResearch";
 import { portfolioRules } from "@/lib/portfolioEngine";
@@ -67,8 +68,9 @@ function percentile(values: number[], p: number) {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * (sorted.length - 1)))];
 }
 
-export function buildStarterPlan(cash: number, preference: RiskPreference = "moderate"): StarterPlan | null {
-  const research = buildHoldingsResearch([]);
+export function buildStarterPlan(cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200"): StarterPlan | null {
+  const all = buildHoldingsResearch([]);
+  const research = all && { ...all, candidates: all.candidates.filter((c) => inScope(c.symbol, scope)) };
   if (!research || !research.candidates.length || !(cash > 0)) return null;
   const profile = starterProfiles[preference] ?? starterProfiles.moderate;
   const reserveRate = (portfolioRules[preference] ?? portfolioRules.moderate).reserve;

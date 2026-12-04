@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from "react";
 
 import { pctText, toneClass, num, shortDate } from "@/lib/format";
+import { sizeBand, type SizeBand } from "@/lib/sizeBands";
 
 export function Change({ value, digits = 2, className = "", chip = false }: { value: number | null | undefined; digits?: number; className?: string; chip?: boolean }) {
   if (chip) {
@@ -123,4 +124,17 @@ export function Panel({ title, subtitle, right, children, className = "", flush 
       <div className={flush ? "" : "p-5"}>{children}</div>
     </section>
   );
+}
+
+const SIZE_TONE: Record<SizeBand, string> = {
+  "Top 50": "bg-indigo-50 text-indigo-700 ring-indigo-200",
+  "Top 100": "bg-sky-50 text-sky-700 ring-sky-200",
+  Mid: "bg-amber-50 text-amber-700 ring-amber-200",
+};
+
+/** Company-size tag: Top 50 / Top 100 (large caps) or Mid (Nifty 200 mid caps). */
+export function SizeTag({ symbol, className = "" }: { symbol: string; className?: string }) {
+  const band = sizeBand(symbol);
+  return <span title={band === "Mid" ? "Mid-sized company (Nifty 200, outside the top 100)" : `Large company (Nifty ${band === "Top 50" ? "50" : "100"})`}
+    className={`inline-flex shrink-0 items-center rounded px-1.5 py-px text-[10px] font-semibold ring-1 ring-inset ${SIZE_TONE[band]} ${className}`}>{band}</span>;
 }

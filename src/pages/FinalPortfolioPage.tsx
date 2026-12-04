@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth";
 import { readUserExperience } from "@/lib/userExperience";
 import type { PageId } from "@/components/Layout";
 import { HistoricalPortfolioResearch } from "@/components/HoldingsResearch";
-import { AreaChart, Change, PageHeader, Panel, Segmented, Sparkline } from "@/components/Pro";
+import { AreaChart, Change, PageHeader, Panel, Segmented, SizeTag, Sparkline } from "@/components/Pro";
 import { inr, pctText, shortDate, toneClass } from "@/lib/format";
 import { buildHoldingsResearch } from "@/lib/holdingsResearch";
 import { getMarketPulse, holdingsValueHistory } from "@/lib/marketPulse";
@@ -184,7 +184,7 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
               {sorted.map((r) => (
                 <tr key={r.symbol} onClick={() => open(r.symbol)} className="cursor-pointer border-b border-slate-50 last:border-0 hover:bg-slate-50">
                   <td className="py-3 pl-5 pr-3">
-                    <p className="flex items-center gap-1.5 font-semibold text-slate-900">{r.symbol}{r.targetWeight > 0 && <span className="pill pill-brand !px-1.5 !py-0 text-[10px]">Pick</span>}</p>
+                    <p className="flex items-center gap-1.5 font-semibold text-slate-900">{r.symbol}<SizeTag symbol={r.symbol} />{r.targetWeight > 0 && <span className="pill pill-brand !px-1.5 !py-0 text-[10px]">Pick</span>}</p>
                     <p className="text-[11px] text-slate-500">{r.name !== r.symbol ? `${r.name} · ` : ""}{r.sector}</p>
                   </td>
                   <td className="px-3 py-3 text-right tabular-nums text-slate-700">{r.quantity}<p className="text-[11px] text-slate-400">{r.avgPrice !== null ? inr(r.avgPrice, 2) : "—"}</p></td>

@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { History } from "lucide-react";
 import { Card, Metric, Table } from "@/components/UI";
 import { formatPercent } from "@/lib/data";
+import { SizeTag } from "@/components/Pro";
+import { inScope, SIZE_SCOPES, useSizeScope } from "@/lib/sizeBands";
 import {
   buildHoldingsResearch, buildResearchPlan, RESEARCH_FEE, RESEARCH_MINIMUM_ORDER,
   type HoldingsResearch, type ResearchHolding,
@@ -44,15 +46,17 @@ function Unavailable({ title }: { title: string }) {
 export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "moderate" }:
   { holdings: ResearchHolding[]; cash: number; preference?: RiskPreference }) {
   const research = useResearch(holdings);
+  const [scope] = useSizeScope();
+  const scopeInfo = SIZE_SCOPES.find((o) => o.value === scope)!;
   const [cashText, setCashText] = useState<string | null>(null);
   const cash = cashText === null ? savedCash : Math.max(0, Math.min(100_000_000, Number(cashText) || 0));
   if (!research || (!research.stocks.length && !research.candidates.length)) return <Unavailable title="Historical model-based plan" />;
-  const plan = buildResearchPlan(research, cash, preference);
+  const plan = buildResearchPlan(research, cash, preference, scope);
   const trades = plan.rows.filter((r) => r.buy || r.sell).length;
 
   return (
     <Card title="Historical model-based plan"
-      subtitle={`Illustrative allocation · ${research.modelMonth} model targets · ${day(research.last)} observed closes · ${preference} limits`}>
+      subtitle={`Illustrative allocation · ${research.modelMonth} model targets · ${scopeInfo.label} (${scopeInfo.short}) · ${day(research.last)} observed closes · ${preference} limits`}>
       <div className="flex flex-wrap items-end gap-4">
         <label className="text-sm font-medium text-slate-700">
           Scenario cash
@@ -86,14 +90,17 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
           data={plan.rows.map((r) => {
             const action = r.buy ? (r.stock.held ? `Add ${r.buy}` : `Buy ${r.buy}`) : r.sell ? (r.quantity ? `Reduce ${r.sell}` : `Sell ${r.sell}`) : "Hold";
             const tone = r.buy ? "pill-gain" : r.sell ? "pill-loss" : "pill-neutral";
-            const reason = r.stock.targetWeight > 0 && r.desired === 0
+            const outside = !inScope(r.stock.symbol, scope);
+            const reason = outside
+              ? `Outside your chosen size (${scopeInfo.label}). ${r.sell ? "The scenario reduces it." : "A sale would be under the order minimum or is held back."}`
+              : r.stock.targetWeight > 0 && r.desired === 0
               ? `${r.stock.factors.join(", ") || "Model"} sleeve assigns only ${formatPercent(r.stock.targetWeight, 2)}, less than one whole share at this price.`
               : r.stock.targetWeight > 0
               ? `${r.stock.factors.join(", ") || "Model"} sleeve assigns ${formatPercent(r.stock.targetWeight, 2)}${r.stock.targetWeight > plan.limits.holding ? `, capped at ${formatPercent(plan.limits.holding, 1)}` : ""}. Whole shares, settled cash only.`
               : r.sell ? "No model weight this month. The scenario reduces the position."
               : `No model weight this month. A sale would be under the ${inr0(RESEARCH_MINIMUM_ORDER)} order minimum or is held back.`;
             return {
-              symbol: <div><span className="font-semibold text-slate-900">{r.stock.symbol}</span><p className="text-xs text-slate-400">{r.stock.sector}</p></div>,
+              symbol: <div><span className="flex items-center gap-1.5 font-semibold text-slate-900">{r.stock.symbol}<SizeTag symbol={r.stock.symbol} /></span><p className="text-xs text-slate-400">{r.stock.sector}</p></div>,
               target: formatPercent(r.stock.targetWeight, 2),
               action: <span className={`pill whitespace-nowrap ${tone}`}>{action}</span>,
               shares: r.quantity,
