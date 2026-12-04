@@ -19,6 +19,7 @@ import { useMonitoring } from "@/lib/useMonitoring";
 import { countUnread } from "@/lib/notifications";
 import { HistoricalAccount, HistoricalPanel, HistoricalNotices, historicalNoticeCount } from "@/pages/HistoricalResearchPilot";
 import { NotificationsPage } from "@/pages/NotificationsPage";
+import { useResearchNotices } from "@/lib/researchNotices";
 
 const pathFor: Record<PageId, string> = {
   "command-center": "/",
@@ -67,6 +68,7 @@ function AppInner() {
   const historical = import.meta.env.VITE_HISTORICAL_PRESENTATION === "1";
   const [acknowledged,setAcknowledged]=useState<string[]>([]);
   const monitoring=useMonitoring(userId,!historical && ready && accountOwner===userId && needsOnboarding===false && !accountLoadError);
+  const research=useResearchNotices(userId,!historical && !isAdmin && ready && accountOwner===userId && needsOnboarding===false && !accountLoadError,route);
 
   useEffect(() => {
     logBackendStatus();
@@ -150,14 +152,14 @@ function AppInner() {
     : route === "trade-plan" ? historical ? <HistoricalPanel view="planning" /> : <TradePlanPage />
     : route === "my-portfolio" ? historical ? <HistoricalAccount home={false} onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <FinalPortfolioPage onNavigate={navigate} />
     : route === "stock-inspector" ? <StockInspectorPage />
-    : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} openHolding={symbol=>navigate("stock-inspector",symbol)} />
+    : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} research={research} openHolding={symbol=>navigate("stock-inspector",symbol)} />
     : route === "performance-trust" ? <PerformanceTrustPage />
     : route === "advanced-research" ? <AdvancedResearchPage />
     : isAdmin ? <AdminStatusPage /> : null;
 
   const snapshot = getSnapshotStatus();
   const decision = getLatestDecision();
-  const unread=historical?historicalNoticeCount(acknowledged):countUnread(monitoring.rows);
+  const unread=historical?historicalNoticeCount(acknowledged):countUnread(monitoring.rows)+research.unread;
   return <Layout currentPage={route} onNavigate={navigate} isAdmin={isAdmin} unread={unread}>
     <div className="mb-4 text-xs text-slate-500">
       {snapshot
@@ -165,7 +167,7 @@ function AppInner() {
         : "Published historical baseline · Verified current stock execution unavailable"}
     </div>
     {historical&&<p role="note" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm font-medium">Historical Research Mode · 27 November 2026 observations · fictional account and planning only</p>}
-    {(route==="command-center"||route==="my-portfolio")&&<button onClick={()=>navigate("notifications")} className="mb-4 rounded border bg-white px-3 py-2 text-sm">Portfolio notifications · {unread} unread{monitoring.error?" · monitoring unavailable":""}</button>}
+    {(route==="command-center"||route==="my-portfolio")&&<button onClick={()=>navigate("notifications")} className="mb-4 inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-card hover:bg-slate-50">Portfolio notifications · <span className={unread?"font-semibold text-brand-700":""}>{unread} unread</span>{monitoring.error&&!research.items.length?" · monitoring unavailable":""}</button>}
     {historical&&route==="stock-inspector"&&<div className="mb-6"><HistoricalPanel view="stocks" /></div>}
     {content}
     {historical&&route==="advanced-research"&&<div className="mt-6"><HistoricalPanel view="research" /></div>}

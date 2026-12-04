@@ -14,10 +14,10 @@ export function PerformanceTrustPage() {
   },[]);
   return <div className="space-y-5">
     <h2 className="text-xl font-bold text-slate-900">Trust</h2>
-    {presentation ? <PublishedExperiment /> : <section className="rounded-lg border bg-white p-5">
-      <h3 className="font-semibold">Original published research baseline</h3>
-      <p className="mt-2 text-sm text-slate-600">See Backtest Diagnostics for the return series included in the selected snapshot.</p>
-      <p className="mt-2 text-sm">{periods===null?"Corrected strategy coverage is unavailable for this snapshot.":periods+" common verified outer periods."}</p>
+    <PublishedExperiment />
+    {!presentation && <section className="surface-card p-5">
+      <h3 className="text-[15px] font-semibold text-slate-900">Corrected experiment coverage</h3>
+      <p className="mt-1 text-sm text-slate-600">{periods===null?"Corrected strategy coverage is unavailable for this snapshot.":periods+" common verified outer periods."}</p>
     </section>}
   </div>;
 }
