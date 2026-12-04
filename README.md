@@ -780,6 +780,25 @@ Extreme -> defensive execution
 
 The LLM must only explain these structured outputs. It must not decide trades or quantities.
 
+## Monthly Model Update
+
+The Nifty 200 and Nifty 500 plan picks (regime-driven Momentum + Low Volatility)
+are rebuilt once a month, after the new month's snapshot is published:
+
+```powershell
+npm run model:monthly -- "C:\path	o
+ifty500_complete_data"
+```
+
+It downloads new month-end and daily prices from NSE's public price files for
+the Nifty 500 stocks outside the snapshot, rebuilds
+`public/data/universe/nifty500_model.json` and `nifty200_model.json` on the
+current snapshot, and checks the result (right month, 20-60 picks, 5% per stock
+cap, every pick priced). On any problem it puts the previous files back. Then
+commit `public/data/universe/` and push to `main`. Until it is run, Nifty 200
+plans fall back to the snapshot's published picks. Set `NIFTY500_BUNDLE` to skip
+typing the folder; add `--no-fetch` to rebuild without downloading.
+
 ## Automated Vercel Data Refresh
 
 The static dashboard selects one validated generation through `public/data/snapshot-pointer.json`. Deployments without a pointer use the committed historical baseline. Generated snapshots keep their own source dates and per-component readiness.

@@ -62,7 +62,7 @@ def month_end(year, month):
     nxt = dt.date(year + (month == 12), month % 12 + 1, 1)
     day = nxt - dt.timedelta(days=1)
     for _ in range(8):
-        if day.weekday() < 5:
+        if day.weekday() < 5 and day <= dt.date.today():
             data, url = rows_for(day)
             if data is not None:
                 return day, data, url
@@ -71,8 +71,8 @@ def month_end(year, month):
 
 
 state = json.loads(OUT.read_text()) if OUT.exists() else {"monthly": [], "daily": [], "missing_months": [], "done_months": [], "done_sessions": []}
-today = dt.date(2026, 12, 4)
-for year in range(2014, 2027):
+today = dt.date.today()
+for year in range(2014, today.year + 1):
     for month in range(1, 13):
         key = f"{year}-{month:02d}"
         if dt.date(year, month, 1) > today or key in state["done_months"]:
