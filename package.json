@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "test:portfolio": "node scripts/test_portfolio_frontend.mjs",
     "test:monitoring": "node scripts/test_replacements_notifications.mjs",
-    "build:release": "node scripts/build_release.mjs"
+    "build:release": "node scripts/build_release.mjs",
+    "model:monthly": "node scripts/monthly_model_update.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",

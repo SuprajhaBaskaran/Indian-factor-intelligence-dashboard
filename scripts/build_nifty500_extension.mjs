@@ -14,7 +14,11 @@ const read = (f) => fs.readFileSync(`${listDir}/${f}.csv`, "utf8").trim().split(
 });
 const n500 = read("ind_nifty500list"), lm = read("ind_niftylargemidcap250list"), m150 = read("ind_niftymidcap150list");
 const lmSet = new Set(lm.map((x) => x.symbol));
-const tracked = new Set(JSON.parse(fs.readFileSync(`${appDir}/public/data/snapshots/56864b1c26284e0882478af579a3d1a9/stocks.json`)).map((s) => s.symbol));
+const snapshotId = JSON.parse(fs.readFileSync(`${appDir}/public/data/snapshot-pointer.json`)).generation_id;
+const tracked = new Set(JSON.parse(fs.readFileSync(`${appDir}/public/data/snapshots/${snapshotId}/stocks.json`)).map((s) => s.symbol));
+// Date of the index lists: the newest list file's modification date.
+const listsDate = ["ind_nifty500list", "ind_niftylargemidcap250list", "ind_niftymidcap150list"]
+  .map((f) => fs.statSync(`${listDir}/${f}.csv`).mtime).sort((a, b) => b - a)[0].toISOString().slice(0, 10);
 const extra = [...new Map([...n500, ...lm].filter((x) => !tracked.has(x.symbol)).map((x) => [x.symbol, x])).values()];
 
 const monthly = {}, daily = {};
@@ -34,8 +38,8 @@ for (const [sym, rows] of Object.entries(daily)) {
 const priced = extra.filter((x) => monthly[x.symbol]?.size || daily[x.symbol]?.size);
 const doc = {
   generatedAt: new Date().toISOString(),
-  listsDate: "2026-12-04",
-  source: "NSE index constituent lists (niftyindices.com, 4 Dec 2026); closing prices from NSE public price archives (sec_bhavdata_full and historical cm bhavcopy), month-end and the dashboard's daily sessions. Unadjusted closes.",
+  listsDate,
+  source: `NSE index constituent lists (niftyindices.com, ${listsDate}); closing prices from NSE public price archives (sec_bhavdata_full and historical cm bhavcopy), month-end and the dashboard's daily sessions. Unadjusted closes.`,
   members: lm.map((x) => x.symbol),
   midcap150: m150.map((x) => x.symbol),
   nifty500: n500.map((x) => x.symbol),

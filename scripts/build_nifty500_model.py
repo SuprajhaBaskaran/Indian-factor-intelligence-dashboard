@@ -58,7 +58,8 @@ def long_path(rel: str) -> Path:
     return Path("\\\\?\\" + str(p)) if os.name == "nt" else p
 
 
-SNAP = long_path("public/data/snapshots/56864b1c26284e0882478af579a3d1a9")
+# The snapshot the dashboard serves, from its pointer file.
+SNAP = long_path("public/data/snapshots/" + json.loads(long_path("public/data/snapshot-pointer.json").read_text())["generation_id"])
 EXT = long_path("public/data/universe/nifty500_extension.json")
 OUT = long_path("public/data/universe/nifty500_model.json")
 OUT200 = long_path("public/data/universe/nifty200_model.json")
