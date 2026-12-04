@@ -150,11 +150,11 @@ export function SimulationPage() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Detected Regime" value={regime ? <RegimeBadge regime={regime.regime_label} /> : "--"} subvalue={`Confidence ${formatPercent(regime?.regime_confidence ?? 0)}`} icon={<Target className="w-5 h-5" />} color="blue" />
         <StatCard label="Decision Gate" value={decision ? <DecisionBadge decision={decision.decision} /> : "--"} subvalue={decision?.reason.slice(0, 42) ?? "No decision"} icon={<StepForward className="w-5 h-5" />} color="amber" />
-        <StatCard label="Portfolio Value" value={(curve[curve.length - 1]?.portfolio_value ?? 100).toFixed(2)} subvalue="Dynamic strategy" icon={<TrendingUp className="w-5 h-5" />} color="green" />
+        <StatCard label="Portfolio Value" value={curve.length ? curve[curve.length - 1].portfolio_value.toFixed(2) : "—"} subvalue="Dynamic strategy" icon={<TrendingUp className="w-5 h-5" />} color="green" />
         <StatCard label="News Evidence" value={decisionNews.length} subvalue={`Stress ${formatPercent(decision?.news_stress_score ?? 0)}`} icon={<Newspaper className="w-5 h-5" />} color="purple" />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className={`grid grid-cols-1 gap-6 ${curve.length > 1 ? "lg:grid-cols-3" : ""}`}>
         <Card title="Factor Allocation" subtitle={`Weights for ${month}`}>
           <div className="space-y-4">
             {factorRows.map(([factor, weight]) => (
@@ -165,9 +165,9 @@ export function SimulationPage() {
             ))}
           </div>
         </Card>
-        <Card title="Portfolio Path" subtitle="Dynamic strategy up to selected month" className="lg:col-span-2">
+        {curve.length > 1 && <Card title="Portfolio Path" subtitle="Dynamic strategy up to selected month" className="lg:col-span-2">
           <LineChart data={[{ label: "Dynamic", values: curve.map((c) => c.portfolio_value) }]} xLabels={curve.map((c) => c.month)} colors={["#3b82f6"]} yFormat={(v) => v.toFixed(0)} height={260} />
-        </Card>
+        </Card>}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

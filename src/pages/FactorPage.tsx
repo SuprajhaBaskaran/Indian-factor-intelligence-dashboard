@@ -96,7 +96,7 @@ export function FactorPage() {
 
       {basketStatus!=="ready"&&<p role="status" className="text-sm text-slate-600">{basketStatus==="loading"?"Loading factor basket history…":"Factor basket history could not be verified. Reopen this section to retry."}</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {FACTORS.map((factor) => {
+        {FACTORS.filter((factor) => getTopStocksByFactor(factor).length > 0).map((factor) => {
           const topStocks = getTopStocksByFactor(factor);
           return (
             <Card key={factor} title={`Top 10 — ${factor}`} subtitle="Latest month selected stocks">

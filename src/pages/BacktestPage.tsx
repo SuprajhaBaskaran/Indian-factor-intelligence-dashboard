@@ -64,13 +64,7 @@ export function BacktestPage() {
   const stockSummary = getStockLevelSummary() as { path_complete?: boolean; omitted_periods?: string[]; period_statistics_scope?: string } | null;
   const regimePerf = getRegimePerformance();
 
-  if (btPortfolio.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-64 text-slate-500">
-        <p className="text-sm">No backtest data available.</p>
-      </div>
-    );
-  }
+  if (btPortfolio.length === 0) return <PublishedExperiment />;
 
   // Equity curves
   const dynCurve = btPortfolio.filter((b) => b.strategy_name === STRATEGIES[0]);

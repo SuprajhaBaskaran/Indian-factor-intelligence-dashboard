@@ -150,7 +150,7 @@ function AppInner() {
 
   const content = route === "command-center"
     ? historical ? <HistoricalAccount home onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <CommandCenterPage user={user} updates={research} onNavigate={(page) => navigate(({"my-plan":"trade-plan",trust:"performance-trust",notifications:"notifications",stocks:"stock-inspector",market:"market-view",portfolio:"my-portfolio"} as const)[page])} />
-    : route === "market-view" ? <MarketViewPage />
+    : route === "market-view" ? <MarketViewPage onOpenStock={symbol=>navigate("stock-inspector",symbol)} />
     : route === "trade-plan" ? historical ? <HistoricalPanel view="planning" /> : <TradePlanPage />
     : route === "my-portfolio" ? historical ? <HistoricalAccount home={false} onStock={symbol=>navigate("stock-inspector",symbol)} onPlan={()=>navigate("trade-plan")} /> : <FinalPortfolioPage onNavigate={navigate} />
     : route === "stock-inspector" ? <StockInspectorPage key={navNonce} />

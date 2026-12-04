@@ -1,22 +1,11 @@
 import { LineChart } from "@/components/Charts";
 import { Table } from "@/components/UI";
-import type { ReactNode } from "react";
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  BarChart3,
-  CalendarDays,
-  Gauge,
-  Globe2,
-  Landmark,
-  Newspaper,
-  ShieldCheck,
-  TrendingDown,
-  TrendingUp,
-  WalletCards,
-} from "lucide-react";
-import { Badge, Card, ProgressBar, StatCard } from "@/components/UI";
+import { useState } from "react";
+import { ArrowUpRight, Gauge, Newspaper } from "lucide-react";
+import { Card, ProgressBar } from "@/components/UI";
+import { AreaChart, Change, PageHeader, Panel, Segmented, SplitBar, Sparkline } from "@/components/Pro";
+import { num, pctText, shortDate } from "@/lib/format";
+import { getMarketPulse, type Period } from "@/lib/marketPulse";
 import {
   formatNumber,
   formatPercent,
@@ -34,14 +23,6 @@ import type { NewsArticle } from "@/types";
 
 type BadgeColor = "slate" | "blue" | "green" | "red" | "amber" | "purple";
 
-type MarketDriver = {
-  label: string;
-  value: string;
-  detail: string;
-  color: BadgeColor;
-  icon: ReactNode;
-};
-
 type NewsTheme = {
   label: string;
   count: number;
@@ -50,11 +31,6 @@ type NewsTheme = {
 };
 
 type RankedArticle = NewsArticle & { relevance?: number };
-type SectorReturnRow = {
-  month: string;
-  index_name: string;
-  return: number | null;
-};
 
 const themeKeywords: { label: string; color: BadgeColor; keywords: string[]; description: string }[] = [
   {
@@ -90,11 +66,6 @@ function cleanSource(source: string): string {
     .replace("news.google.com", "Google News")
     .replace(/\.com$/i, "")
     .replace(/\.in$/i, "");
-}
-
-function pctClass(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "text-slate-500";
-  return value >= 0 ? "text-emerald-600" : "text-red-600";
 }
 
 function getReturn(rows: { close: number | null }[], monthsBack: number): number | null {
@@ -199,23 +170,27 @@ function getRelevantNews(articles: NewsArticle[]): NewsArticle[] {
     .slice(0, 6);
 }
 
-function toSectorReturn(row: { month: string; index_name: string; [key: string]: unknown }): SectorReturnRow {
-  return {
-    month: row.month,
-    index_name: row.index_name,
-    return: typeof row.return === "number" ? row.return : null,
-  };
+export function MarketViewPage({ onOpenStock }: { onOpenStock?: (symbol: string) => void } = {}) {
+  if(import.meta.env.VITE_HISTORICAL_PRESENTATION==="1") return <HistoricalMarket />;
+  return <MarketDashboard onOpenStock={onOpenStock} />;
 }
 
-export function MarketViewPage() {
-  if(import.meta.env.VITE_HISTORICAL_PRESENTATION==="1") return <HistoricalMarket />;
-  const nifty200 = getMarketIndex("NIFTY 200");
-  const vixRows = getMarketIndex("INDIA VIX");
+type Mover = "gainers" | "losers" | "active";
+
+function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => void }) {
+  const [moverTab, setMoverTab] = useState<Mover>("gainers");
+  const [period, setPeriod] = useState<Period>("1D");
+  const [heatPeriod, setHeatPeriod] = useState<Period>("1M");
+  const [chart, setChart] = useState<"nifty" | "breadth">("nifty");
+  const [range, setRange] = useState<"1Y" | "3Y" | "5Y" | "Max">("3Y");
+  const [newsTheme, setNewsTheme] = useState("All");
+
+  const pulse = getMarketPulse();
+  const nifty200 = getMarketIndex("NIFTY 200").filter((r) => typeof r.close === "number" && r.close > 0);
+  const vixRows = getMarketIndex("INDIA VIX").filter((r) => typeof r.close === "number");
   const macroData = getMacroData();
-  const sectorIndex = getSectorIndex();
   const newsArticles = getNewsArticles(40);
   const newsDaily = getNewsDailyFeatures();
-  const newsMonthly = getNewsFeatures();
   const latestRegime = getLatestRegime();
   const latestAllocation = getLatestAllocation();
   const latestDecision = getLatestByMonth(getAllocationDecisions());
@@ -223,289 +198,215 @@ export function MarketViewPage() {
   const latestNifty = nifty200.at(-1);
   const latestVix = vixRows.at(-1);
   const latestMacro = macroData.at(-1);
-  const lastUsdInr = [...macroData].reverse().find((row) => row.usd_inr != null);
+  const lastOf = (key: "usd_inr" | "ten_year_yield" | "repo_rate" | "india_vix") => [...macroData].reverse().find((row) => row[key] != null);
+  const usd = lastOf("usd_inr"), tenY = lastOf("ten_year_yield"), repo = lastOf("repo_rate");
   const latestDailyNews = newsDaily.at(-1);
-  const latestMonthlyNews = getLatestByMonth(newsMonthly);
-  const marketAsOf = latestNifty?.month || latestMacro?.month || "latest model month";
 
   const oneMonthReturn = latestNifty?.return ?? null;
   const threeMonthReturn = getReturn(nifty200, 3);
-  const sixMonthReturn = getReturn(nifty200, 6);
   const twelveMonthReturn = getReturn(nifty200, 12);
-  const vixLevel = getVixLevel(latestMacro?.india_vix ?? latestVix?.close);
-  const sentiment = getSentiment(latestDailyNews?.sentiment_score ?? latestMonthlyNews?.sentiment_score);
+  const vixValue = latestVix?.close ?? latestMacro?.india_vix ?? null;
+  const vixLevel = getVixLevel(vixValue);
+  const sentiment = getSentiment(latestDailyNews?.sentiment_score);
   const verdict = getMarketVerdict({
-    monthReturn: oneMonthReturn,
-    threeMonthReturn,
-    vix: latestMacro?.india_vix ?? latestVix?.close,
-    negativeRatio: latestDailyNews?.negative_ratio ?? latestMonthlyNews?.negative_ratio,
-    regime: latestRegime?.regime_label,
+    monthReturn: oneMonthReturn, threeMonthReturn, vix: vixValue,
+    negativeRatio: latestDailyNews?.negative_ratio, regime: latestRegime?.regime_label,
   });
+  const moodTone = verdict.color === "red" ? "border-loss/30 bg-loss-soft" : verdict.color === "amber" ? "border-amber-200 bg-amber-50" : "border-emerald-200 bg-gain-soft";
+  const moodText = verdict.color === "red" ? "text-loss" : verdict.color === "amber" ? "text-amber-700" : "text-gain";
 
-  const sectorRows = sectorIndex.map(toSectorReturn);
-  const latestSectorMonth = sectorRows.map((row) => row.month).sort().at(-1);
-  const sectors = sectorRows
-    .filter((row) => row.month === latestSectorMonth)
-    .sort((a, b) => (b.return ?? -Infinity) - (a.return ?? -Infinity));
-  const positiveSectorCount = sectors.filter((row) => (row.return ?? 0) > 0).length;
-  const breadth = sectors.length > 0 ? positiveSectorCount / sectors.length : null;
-  const curatedNews = getRelevantNews(newsArticles);
-  const newsThemes = buildNewsThemes(newsArticles);
+  const months = { "1Y": 12, "3Y": 36, "5Y": 60, Max: 10_000 }[range];
+  const niftySeries = nifty200.slice(-months - 1).map((r) => ({ date: r.month, value: r.close as number }));
+  const indexChange = pulse && pulse.index.length > 1 ? pulse.index.at(-1)!.value / pulse.index.at(-2)!.value - 1 : null;
 
-  const drivers: MarketDriver[] = [
-    {
-      label: "Trend",
-      value: formatPercent(oneMonthReturn, 1),
-      detail: threeMonthReturn !== null ? `${formatPercent(threeMonthReturn, 1)} over 3 months` : "Monthly index move",
-      color: oneMonthReturn !== null && oneMonthReturn >= 0 ? "green" : "red",
-      icon: oneMonthReturn !== null && oneMonthReturn >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />,
-    },
-    {
-      label: "Volatility",
-      value: vixLevel.label,
-      detail: vixLevel.detail,
-      color: vixLevel.color,
-      icon: <Gauge className="h-4 w-4" />,
-    },
-    {
-      label: "Rates",
-      value: latestMacro?.repo_rate !== null && latestMacro?.repo_rate !== undefined ? `${latestMacro.repo_rate.toFixed(2)}% repo` : "-",
-      detail: latestMacro?.ten_year_yield !== null && latestMacro?.ten_year_yield !== undefined ? `${latestMacro.ten_year_yield.toFixed(2)}% 10Y yield` : "Yield data unavailable",
-      color: "blue",
-      icon: <Landmark className="h-4 w-4" />,
-    },
-    {
-      label: "Global pressure",
-      value: latestMacro?.usd_inr !== null && latestMacro?.usd_inr !== undefined ? `USD/INR ${latestMacro.usd_inr.toFixed(2)}` : "-",
-      detail: latestMacro?.crude_oil !== null && latestMacro?.crude_oil !== undefined ? `Crude ${latestMacro.crude_oil.toFixed(1)}` : "Currency and crude watch",
-      color: "amber",
-      icon: <Globe2 className="h-4 w-4" />,
-    },
+  const stocks = pulse?.stocks ?? [];
+  const movers = [...stocks].filter((s) => moverTab === "active" ? s.volumeRatio !== null : s.change[period] !== null)
+    .sort((a, b) => moverTab === "gainers" ? (b.change[period]! - a.change[period]!) : moverTab === "losers" ? (a.change[period]! - b.change[period]!) : (b.volumeRatio! - a.volumeRatio!))
+    .slice(0, 10);
+
+  const themes = buildNewsThemes(newsArticles);
+  const news = getRelevantNews(newsArticles.filter((a) => newsTheme === "All" || themeKeywords.find((t) => t.label === newsTheme)?.keywords.some((k) => `${a.title} ${a.summary}`.toLowerCase().includes(k))));
+
+  const tickers = [
+    { label: "NIFTY 200", value: num(latestNifty?.close, 2), change: oneMonthReturn, note: latestNifty ? `month to ${shortDate(latestNifty.month)}` : "", spark: nifty200.slice(-12).map((r) => r.close as number) },
+    { label: "Nifty 200 EW (tracked)", value: pulse ? num(pulse.index.at(-1)!.value, 2) : "—", change: indexChange, note: pulse ? `day, ${shortDate(pulse.last)}` : "", spark: pulse?.index.slice(-21).map((p) => p.value) ?? [] },
+    { label: "INDIA VIX", value: num(vixValue, 2), change: latestVix?.return ?? null, note: vixLevel.label, spark: vixRows.slice(-12).map((r) => r.close as number), invert: true },
+    { label: "USD/INR", value: num(usd?.usd_inr, 2), change: null, note: usd ? `as of ${shortDate(usd.month)}` : "", spark: [] },
+    { label: "10Y G-Sec", value: tenY?.ten_year_yield != null ? `${tenY.ten_year_yield.toFixed(2)}%` : "—", change: null, note: repo?.repo_rate != null ? `Repo ${repo.repo_rate.toFixed(2)}%` : "", spark: macroData.slice(-12).map((r) => r.ten_year_yield).filter((x): x is number => x != null) },
   ];
 
-  const allocationRows = latestAllocation
-    ? [
-        { label: "Momentum", value: latestAllocation.momentum_weight, color: "#2563eb" },
-        { label: "Value", value: latestAllocation.value_weight, color: "#059669" },
-        { label: "Quality", value: latestAllocation.quality_weight, color: "#7c3aed" },
-        { label: "Low Vol", value: latestAllocation.low_volatility_weight, color: "#d97706" },
-      ]
-    : [];
+  const heatColor = (v: number | null) => {
+    if (v === null) return "bg-slate-100 text-slate-500";
+    const a = Math.min(1, Math.abs(v) / (heatPeriod === "1D" ? 0.02 : heatPeriod === "1W" ? 0.04 : 0.08));
+    if (v >= 0) return a > 0.66 ? "bg-emerald-600 text-white" : a > 0.33 ? "bg-emerald-400 text-white" : "bg-emerald-100 text-emerald-900";
+    return a > 0.66 ? "bg-red-600 text-white" : a > 0.33 ? "bg-red-400 text-white" : "bg-red-100 text-red-900";
+  };
+
+  const factorRows = latestAllocation ? [
+    { label: "Momentum", value: latestAllocation.momentum_weight, color: "#2563eb" },
+    { label: "Value", value: latestAllocation.value_weight, color: "#059669" },
+    { label: "Quality", value: latestAllocation.quality_weight, color: "#7c3aed" },
+    { label: "Low volatility", value: latestAllocation.low_volatility_weight, color: "#d97706" },
+  ] : [];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Market</h2>
-          <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
-            A simple market briefing: what changed, what is driving it, and how the model is positioned.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge color="slate">
-            <CalendarDays className="mr-1 h-3.5 w-3.5" />
-            Snapshot: {marketAsOf}
-          </Badge>
-          {latestRegime && <Badge color="blue">Regime: {latestRegime.regime_label}</Badge>}
-          <Badge color={verdict.color}>{verdict.label}</Badge>
+    <div className="space-y-5">
+      <PageHeader title="Markets" subtitle="Indices, breadth, top movers and sectors across the Nifty 200, with the model's read on conditions."
+        right={<>
+          {pulse && <span className="text-xs text-slate-500">Last session {shortDate(pulse.last)}</span>}
+          <span className={`pill ${verdict.color === "red" ? "pill-loss" : verdict.color === "amber" ? "pill-warn" : "pill-gain"}`}>{verdict.label}</span>
+        </>} />
+
+      {/* Index ticker */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {tickers.map((t) => (
+          <div key={t.label} className="surface-card flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{t.label}</p>
+              <p className="mt-0.5 text-lg font-semibold tabular-nums text-slate-900">{t.value}</p>
+              <p className="text-xs">{t.change !== null && <Change value={t.change} className="mr-1.5" />}<span className="text-slate-400">{t.note}</span></p>
+            </div>
+            {t.spark.length > 1 && <Sparkline values={t.spark} width={80} height={30} />}
+          </div>
+        ))}
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+        {/* Main chart */}
+        <Panel title={chart === "nifty" ? "Nifty 200" : "Nifty 200 equal-weight (tracked stocks)"}
+          subtitle={chart === "nifty" ? "Month-end closes" : `Daily, average move of ${stocks.length} tracked stocks · 100 = ${pulse ? shortDate(pulse.sessions[0]) : ""}`}
+          right={<div className="flex flex-wrap gap-2">
+            <Segmented label="Chart" value={chart} onChange={setChart} options={[{ value: "nifty", label: "Index" }, { value: "breadth", label: "Daily EW" }]} />
+            {chart === "nifty" && <Segmented label="Range" value={range} onChange={setRange} options={["1Y", "3Y", "5Y", "Max"] as const} />}
+          </div>}>
+          {chart === "nifty"
+            ? <AreaChart label="nifty" points={niftySeries} format={(v) => num(v, 0)} />
+            : <AreaChart label="ew" points={pulse?.index.map((p) => ({ date: p.date, value: p.value })) ?? []} format={(v) => num(v, 1)} />}
+          <div className="mt-4 grid grid-cols-3 gap-3 border-t border-slate-100 pt-4 text-center">
+            {[["1 month", oneMonthReturn], ["3 months", threeMonthReturn], ["12 months", twelveMonthReturn]].map(([k, v]) => (
+              <div key={k as string}><p className="text-[11px] uppercase tracking-wider text-slate-500">{k}</p><Change value={v as number | null} digits={1} className="text-base" /></div>
+            ))}
+          </div>
+        </Panel>
+
+        {/* Mood + breadth */}
+        <div className="space-y-5">
+          <section className={`rounded-lg border p-4 ${moodTone}`}>
+            <p className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider ${moodText}`}><Gauge size={13} /> Market mood</p>
+            <p className="mt-1.5 text-base font-semibold text-slate-900">{verdict.title}</p>
+            <p className="mt-1 text-sm leading-6 text-slate-700">{verdict.action}</p>
+            <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
+              {latestRegime && <span className="pill pill-neutral">Regime: {latestRegime.regime_label}</span>}
+              {latestDecision && <span className="pill pill-neutral">Model: {latestDecision.decision}</span>}
+              <span className="pill pill-neutral">VIX {vixLevel.label}</span>
+              <span className="pill pill-neutral">News {sentiment.label}</span>
+            </div>
+          </section>
+          {pulse && <Panel title="Market breadth" subtitle={`${stocks.length} Nifty 200 stocks · ${shortDate(pulse.last)}`}>
+            <SplitBar left={pulse.breadth.up} right={pulse.breadth.down} leftLabel="advancing" rightLabel="declining" />
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-sm">
+              <div className="rounded-md bg-slate-50 p-3"><dt className="text-xs text-slate-500">Near {pulse.sessions.length}-day high</dt><dd className="mt-0.5 text-lg font-semibold text-gain">{pulse.nearHigh}</dd></div>
+              <div className="rounded-md bg-slate-50 p-3"><dt className="text-xs text-slate-500">Near {pulse.sessions.length}-day low</dt><dd className="mt-0.5 text-lg font-semibold text-loss">{pulse.nearLow}</dd></div>
+              <div className="rounded-md bg-slate-50 p-3"><dt className="text-xs text-slate-500">Sectors up this month</dt><dd className="mt-0.5 text-lg font-semibold text-slate-900">{pulse.sectors.filter((s) => (s.change["1M"] ?? 0) > 0).length}/{pulse.sectors.length}</dd></div>
+              <div className="rounded-md bg-slate-50 p-3"><dt className="text-xs text-slate-500">Unchanged today</dt><dd className="mt-0.5 text-lg font-semibold text-slate-900">{pulse.breadth.flat}</dd></div>
+            </dl>
+          </Panel>}
         </div>
       </div>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="grid gap-5 lg:grid-cols-[1.35fr_0.65fr]">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge color={verdict.color}>Market read</Badge>
-              <Badge color={sentiment.color}>News: {sentiment.label}</Badge>
-              <Badge color={vixLevel.color}>VIX: {vixLevel.label}</Badge>
-            </div>
-            <h3 className="mt-4 text-2xl font-bold tracking-normal text-slate-950">{verdict.title}</h3>
-            <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-600">{verdict.detail}</p>
-            <div className="mt-4 flex items-start gap-3 rounded-lg bg-slate-50 p-4">
-              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />
-              <p className="text-sm leading-6 text-slate-700">
-                <span className="font-semibold text-slate-950">User action:</span> {verdict.action}
-              </p>
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
-            <div className="rounded-lg border border-slate-200 p-3">
-              <p className="text-xs text-slate-500">Nifty 200 close</p>
-              <p className="mt-1 text-xl font-bold text-slate-950">{latestNifty?.close?.toLocaleString("en-IN") ?? "-"}</p>
-              <p className={`mt-1 text-xs font-semibold ${pctClass(oneMonthReturn)}`}>{formatPercent(oneMonthReturn, 1)} this month</p>
-            </div>
-            <div className="rounded-lg border border-slate-200 p-3">
-              <p className="text-xs text-slate-500">Sector breadth</p>
-              <p className="mt-1 text-xl font-bold text-slate-950">{breadth !== null ? `${positiveSectorCount}/${sectors.length}` : "-"}</p>
-              <p className="mt-1 text-xs text-slate-500">sectors positive this month</p>
-            </div>
-            <div className="rounded-lg border border-slate-200 p-3">
-              <p className="text-xs text-slate-500">News coverage</p>
-              <p className="mt-1 text-xl font-bold text-slate-950">{latestDailyNews?.article_count ?? latestMonthlyNews?.article_count ?? "-"}</p>
-              <p className="mt-1 text-xs text-slate-500">articles in latest signal</p>
-            </div>
-          </div>
-        </div>
-      </section>
+      <div className="grid gap-5 xl:grid-cols-2">
+        {/* Movers */}
+        <Panel flush title="Top movers" subtitle="Nifty 200 stocks with retained daily closes · tap a row to open the stock"
+          right={<div className="flex flex-wrap gap-2">
+            <Segmented label="Mover type" value={moverTab} onChange={setMoverTab} options={[{ value: "gainers", label: "Gainers" }, { value: "losers", label: "Losers" }, { value: "active", label: "Volume" }]} />
+            {moverTab !== "active" && <Segmented label="Period" value={period} onChange={setPeriod} options={["1D", "1W", "1M"] as const} />}
+          </div>}>
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-slate-100 text-left text-[11px] uppercase tracking-wider text-slate-500">
+              <th className="px-5 py-2 font-medium">Stock</th><th className="px-3 py-2 text-right font-medium">Price</th>
+              <th className="px-3 py-2 text-right font-medium">{moverTab === "active" ? "Vol vs avg" : period}</th><th className="hidden px-5 py-2 text-right font-medium sm:table-cell">1M trend</th>
+            </tr></thead>
+            <tbody>
+              {movers.map((s) => (
+                <tr key={s.symbol} onClick={() => onOpenStock?.(s.symbol)} className={`border-b border-slate-50 last:border-0 ${onOpenStock ? "cursor-pointer hover:bg-slate-50" : ""}`}>
+                  <td className="px-5 py-2.5"><p className="font-semibold text-slate-900">{s.symbol}{s.inPicks && <span className="pill pill-brand ml-2 !px-1.5 !py-0 text-[10px]">Pick</span>}</p><p className="text-[11px] text-slate-500">{s.sector}</p></td>
+                  <td className="px-3 py-2.5 text-right tabular-nums text-slate-800">{num(s.close, 2)}</td>
+                  <td className="px-3 py-2.5 text-right">{moverTab === "active" ? <span className="font-semibold tabular-nums text-slate-800">{s.volumeRatio!.toFixed(1)}×</span> : <Change value={s.change[period]} chip />}</td>
+                  <td className="hidden px-5 py-2.5 text-right sm:table-cell"><Sparkline values={s.spark} width={84} height={24} className="ml-auto" /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Panel>
 
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <StatCard
-          label="1M / 3M trend"
-          value={<span className={pctClass(oneMonthReturn)}>{formatPercent(oneMonthReturn, 1)}</span>}
-          subvalue={`3M ${formatPercent(threeMonthReturn, 1)}`}
-          icon={<BarChart3 className="h-5 w-5" />}
-          color={oneMonthReturn !== null && oneMonthReturn >= 0 ? "green" : "red"}
-        />
-        <StatCard
-          label="India VIX"
-          value={formatNumber(latestMacro?.india_vix ?? latestVix?.close, 1)}
-          subvalue={vixLevel.label}
-          icon={<Activity className="h-5 w-5" />}
-          color={vixLevel.color}
-        />
-        <StatCard
-          label="Rates"
-          value={latestMacro?.repo_rate !== null && latestMacro?.repo_rate !== undefined ? `${latestMacro.repo_rate.toFixed(2)}%` : "-"}
-          subvalue={latestMacro?.ten_year_yield !== null && latestMacro?.ten_year_yield !== undefined ? `10Y ${latestMacro.ten_year_yield.toFixed(2)}%` : "10Y yield unavailable"}
-          icon={<Landmark className="h-5 w-5" />}
-          color="blue"
-        />
-        <StatCard
-          label="USD/INR"
-          value={formatNumber(lastUsdInr?.usd_inr, 2)}
-          subvalue={lastUsdInr ? `as of ${lastUsdInr.month}` : "not reported"}
-          icon={<Globe2 className="h-5 w-5" />}
-          color="amber"
-        />
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-        <Card title="What Is Moving The Market" subtitle="The four drivers worth checking before acting">
-          <div className="grid gap-3 sm:grid-cols-2">
-            {drivers.map((driver) => (
-              <div key={driver.label} className="rounded-lg border border-slate-200 p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-slate-600">{driver.icon}</span>
-                    <p className="text-xs font-semibold uppercase text-slate-500">{driver.label}</p>
-                  </div>
-                  <Badge color={driver.color}>{driver.value}</Badge>
-                </div>
-                <p className="mt-3 text-sm leading-6 text-slate-600">{driver.detail}</p>
+        {/* Sector heatmap */}
+        <Panel title="Sectors" subtitle="Average move of tracked stocks in each sector"
+          right={<Segmented label="Sector period" value={heatPeriod} onChange={setHeatPeriod} options={["1D", "1W", "1M"] as const} />}>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {[...(pulse?.sectors ?? [])].sort((a, b) => (b.change[heatPeriod] ?? -1) - (a.change[heatPeriod] ?? -1)).map((s) => (
+              <div key={s.sector} className={`rounded-md p-3 ${heatColor(s.change[heatPeriod])}`}>
+                <p className="truncate text-xs font-semibold" title={s.sector}>{s.sector}</p>
+                <p className="mt-1 text-base font-semibold tabular-nums">{pctText(s.change[heatPeriod], 1)}</p>
+                <p className="text-[10px] opacity-80">{s.count} stocks</p>
               </div>
             ))}
           </div>
-        </Card>
-
-        <Card title="Model Positioning" subtitle="How the factor engine is reacting">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              {latestDecision && <Badge color="blue">{latestDecision.decision}</Badge>}
-              {latestAllocation && <Badge color="slate">{latestAllocation.regime_label}</Badge>}
-            </div>
-            {allocationRows.length > 0 ? (
-              <div className="space-y-3">
-                {allocationRows.map((row) => (
-                  <div key={row.label}>
-                    <div className="mb-1 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-700">{row.label}</span>
-                      <span className="text-slate-500">{formatPercent(row.value, 0)}</span>
-                    </div>
-                    <ProgressBar value={row.value ?? 0} color={row.color} height={7} />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-slate-500">Model allocation is unavailable in the loaded data.</p>
-            )}
-            <p className="rounded-lg bg-blue-50 p-3 text-sm leading-6 text-blue-900">
-              {latestDecision?.reason || "The model converts market regime, factor strength, and risk controls into a monthly allocation."}
-            </p>
-          </div>
-        </Card>
+        </Panel>
       </div>
 
-      <div>
-        <Card title="Timeframe Check" subtitle="Short-term noise versus longer-term trend">
-          <div className="grid gap-3 sm:grid-cols-3">
-            {[
-              { label: "1 month", value: oneMonthReturn },
-              { label: "6 months", value: sixMonthReturn },
-              { label: "12 months", value: twelveMonthReturn },
-            ].map((item) => (
-              <div key={item.label} className="rounded-lg border border-slate-200 p-4">
-                <p className="text-xs text-slate-500">{item.label}</p>
-                <p className={`mt-2 text-2xl font-bold ${pctClass(item.value)}`}>{formatPercent(item.value, 1)}</p>
-              </div>
-            ))}
-          </div>
-          <div className="mt-4 rounded-lg border border-slate-200 p-4">
-            <div className="flex items-start gap-3">
-              <WalletCards className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />
-              <p className="text-sm leading-6 text-slate-600">
-                For users, the important question is not just whether the market is up or down. It is whether the current trend agrees with volatility, sector breadth, and the model's allocation.
-              </p>
-            </div>
-          </div>
-        </Card>
-      </div>
-
-      <Card title="Market News Brief" subtitle="Grouped themes first, individual articles second">
-        {newsThemes.length > 0 && (
-          <div className="mb-5 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {newsThemes.slice(0, 4).map((theme) => (
-              <div key={theme.label} className="rounded-lg border border-slate-200 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <Badge color={theme.color}>{theme.label}</Badge>
-                  <span className="text-xs font-semibold text-slate-500">{theme.count}</span>
-                </div>
-                <p className="mt-2 text-xs leading-5 text-slate-500">{theme.description}</p>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {curatedNews.length > 0 ? (
-          <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-            {curatedNews.map((article) => {
-              const articleSentiment = article.sentiment <= -0.5 ? "Risk watch" : article.sentiment >= 0.5 ? "Supportive" : "Context";
-              const articleColor: BadgeColor = article.sentiment <= -0.5 ? "amber" : article.sentiment >= 0.5 ? "green" : "slate";
-              return (
-                <a
-                  key={article.article_id}
-                  href={article.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex flex-col gap-3 p-4 transition hover:bg-slate-50 lg:flex-row lg:items-start lg:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge color={articleColor}>{articleSentiment}</Badge>
-                      <span className="text-xs text-slate-500">{cleanSource(article.source)} - {article.published_date}</span>
-                    </div>
-                    <p className="mt-2 text-sm font-semibold leading-6 text-slate-950">{article.title}</p>
-                    <p className="mt-1 text-xs leading-5 text-slate-500">{article.summary}</p>
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        {/* News */}
+        <Panel flush title="Market news" subtitle="Headlines in the latest model news feed · context, not buy or sell calls"
+          right={<div className="flex flex-wrap gap-1">{["All", ...themes.slice(0, 4).map((t) => t.label)].map((t) => (
+            <button key={t} type="button" onClick={() => setNewsTheme(t)} className={`rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${newsTheme === t ? "bg-slate-900 text-white ring-slate-900" : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"}`}>{t}</button>
+          ))}</div>}>
+          {news.length ? <ul className="divide-y divide-slate-100">
+            {news.map((article) => (
+              <li key={article.article_id}>
+                <a href={article.url} target="_blank" rel="noreferrer" className="flex items-start gap-3 px-5 py-3.5 hover:bg-slate-50">
+                  <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${article.sentiment <= -0.5 ? "bg-loss" : article.sentiment >= 0.5 ? "bg-gain" : "bg-slate-300"}`} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold leading-5 text-slate-900">{article.title}</p>
+                    <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-500">{article.summary}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">{cleanSource(article.source)} · {article.published_date}</p>
                   </div>
-                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-blue-700">
-                    Read <ArrowRight className="h-3.5 w-3.5" />
-                  </span>
+                  <ArrowUpRight size={14} className="mt-1 shrink-0 text-slate-300" />
                 </a>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="flex items-start gap-3 rounded-lg border border-slate-200 p-4">
-            <Newspaper className="mt-0.5 h-5 w-5 text-slate-400" />
-            <p className="text-sm text-slate-500">No relevant market news is available in the loaded feed.</p>
-          </div>
-        )}
-        <div className="mt-4 flex items-start gap-3 rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>
-            News labels are used as context, not as buy or sell calls. The trade plan remains model-driven and should be reviewed before acting.
-          </p>
+              </li>
+            ))}
+          </ul> : <p className="flex items-center gap-2 p-5 text-sm text-slate-500"><Newspaper size={16} /> No headlines for this theme.</p>}
+        </Panel>
+
+        {/* Model + macro */}
+        <div className="space-y-5">
+          <Panel title="How the model is positioned" subtitle={latestAllocation ? `Factor mix for ${shortDate(latestAllocation.month)}` : undefined}>
+            {factorRows.length ? <div className="space-y-3">
+              {factorRows.map((row) => (
+                <div key={row.label}>
+                  <div className="mb-1 flex justify-between text-xs"><span className="font-medium text-slate-700">{row.label}</span><span className="tabular-nums text-slate-500">{formatPercent(row.value, 0)}</span></div>
+                  <ProgressBar value={row.value ?? 0} color={row.color} height={6} />
+                </div>
+              ))}
+            </div> : <p className="text-sm text-slate-500">The model's factor mix has not loaded yet.</p>}
+            {latestDecision?.reason && <p className="mt-4 text-xs leading-5 text-slate-500">{latestDecision.reason}</p>}
+          </Panel>
+          <Panel flush title="Macro">
+            <dl className="divide-y divide-slate-100 text-sm">
+              {[
+                ["Policy repo rate", repo?.repo_rate != null ? `${repo.repo_rate.toFixed(2)}%` : "—", repo?.month],
+                ["10-year G-Sec yield", tenY?.ten_year_yield != null ? `${tenY.ten_year_yield.toFixed(2)}%` : "—", tenY?.month],
+                ["India VIX", num(vixValue, 2), latestVix?.month],
+                ["USD/INR", num(usd?.usd_inr, 2), usd?.month],
+              ].map(([k, v, m]) => (
+                <div key={k} className="flex items-center justify-between px-5 py-2.5">
+                  <dt className="text-slate-600">{k}</dt>
+                  <dd className="text-right"><span className="font-semibold tabular-nums text-slate-900">{v}</span>{m && <span className="ml-2 text-[11px] text-slate-400">{shortDate(m)}</span>}</dd>
+                </div>
+              ))}
+            </dl>
+          </Panel>
         </div>
-      </Card>
+      </div>
     </div>
   );
 }

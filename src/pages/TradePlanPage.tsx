@@ -1,7 +1,8 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
-import { ArrowRight, FileText, PencilLine, Plus, Search, ShieldCheck, Trash2, Upload, Wallet } from "lucide-react";
+import { ArrowRight, FileText, Plus, Search, ShieldCheck, Trash2, Upload, Wallet } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { Badge, Card, SignalBadge, Table } from "@/components/UI";
+import { Badge, Card, Metric, SignalBadge, Table } from "@/components/UI";
+import { PageHeader, Segmented } from "@/components/Pro";
 import { TermTooltip } from "@/components/TermTooltip";
 import { markFreshMoneyIncluded, readUserExperience } from "@/lib/userExperience";
 import {
@@ -17,7 +18,7 @@ import {
 } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 import { importHoldings } from "@/lib/portfolioInputs";
-import { HistoricalModelPlan, ResearchDivider } from "@/components/HoldingsResearch";
+import { HistoricalModelPlan } from "@/components/HoldingsResearch";
 import { StarterPlan } from "@/components/StarterPlan";
 import { getDecisionSnapshot } from "@/lib/product";
 import { humanizeReasons, reasonLabel } from "@/lib/reasonText";
@@ -435,7 +436,6 @@ export function TradePlanPage() {
       pnlPct:row.pnl!==null && invested ? row.pnl/invested : null,
       planRow:preview.rows.find(r=>r.symbol===row.symbol),stock:stocks.find(r=>r.symbol===row.symbol)};
   });
-  const holdingsPricesComplete = preview.intelligence.total !== null;
   const holdingsMarketValue = preview.intelligence.coverage.valued ? preview.intelligence.knownSubtotal : null;
   const holdingsInvestedValue = preview.intelligence.acquisitionSubtotal;
   const holdingsPnl = preview.intelligence.unrealizedPnl;
@@ -594,75 +594,24 @@ export function TradePlanPage() {
     }
   };
 
-  const modeSteps = mode === "fresh"
-    ? [
-        { label: "Enter capital", value: cash > 0 ? formatCurrency(cash) : "Waiting for amount" },
-        { label: "Choose your risk level", value: preference === "conservative" ? "Careful" : preference === "aggressive" ? "Growth" : "Balanced" },
-        { label: "Get your buy list", value: cash > 0 ? "Stocks, shares, prices and dates" : "After you enter an amount" },
-      ]
-    : [
-        { label: "Import or enter holdings", value: hasHoldings ? `${holdings.length} stock${holdings.length === 1 ? "" : "s"}` : "Waiting for holdings" },
-        { label: "Assess portfolio", value: snapshot.latestMonth },
-        { label: "Output", value: executableRows.length > 0 ? `${executableRows.length} trade${executableRows.length === 1 ? "" : "s"}` : "No trades now" },
-      ];
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">My Plan</h2>
-        <p className="mt-1 text-sm text-slate-500">Turn fresh cash or existing holdings into a monthly positional trade plan.</p>
-      </div>
-      {dataLoading && <p role="status" className="rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-500">Loading your saved holdings and cash…</p>}
-      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Saved portfolio unavailable: {loadError}. Review and enter details manually; saved values are not assumed.</div>}
-      {!dataLoading && recommendationAvailable ? <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950"><div className="flex flex-wrap items-center gap-2"><Badge color="blue">Model recommendation</Badge><span>Model month {snapshot.latestMonth}</span><Badge color={planEdited ? "amber" : "slate"}>{planEdited ? "Your edited draft" : "Your saved inputs"}</Badge><span className="text-blue-700">Save My Plan to store the current inputs and draft actions.</span></div></div> : !dataLoading && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Current model recommendation unavailable. Your inputs can still be saved for later review.</div>}
-      {saveMessage && <div role="status" className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{saveMessage}</div>}
+    <div className="space-y-5">
+      <PageHeader title="My Plan"
+        subtitle={mode === "fresh" ? "Tell us how much you want to invest and get a ready buy list: which stocks, how many shares, at what price and when." : "Check your holdings against this month's model picks and see what to buy, trim or hold."}
+        right={<Segmented label="Plan type" value={mode === "fresh" ? "fresh" : "rebalance"} onChange={(v) => setMode(v)} options={[{ value: "fresh", label: "Invest new money" }, { value: "rebalance", label: "Review my holdings" }]} />} />
+      {dataLoading && <p role="status" className="surface-card p-3 text-sm text-slate-500">Loading your saved holdings and cash…</p>}
+      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">Your saved portfolio could not be loaded ({loadError}). You can still enter details by hand.</div>}
+      {saveMessage && <div role="status" className="rounded-lg border border-brand-200 bg-brand-50 p-3 text-sm text-brand-900">{saveMessage}</div>}
+      {!dataLoading && !recommendationAvailable && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">This month's model update has not loaded yet. Your inputs can still be saved.</div>}
 
-      <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:grid-cols-3">
-        {modeSteps.map((step, index) => (
-          <div key={step.label} className="flex items-center gap-3">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-700">
-              {index + 1}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{step.label}</p>
-              <p className="truncate text-sm font-semibold text-slate-950">{step.value}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* ── MODE SELECTION ───────────────────────────────────────────────── */}
-      {mode === "fresh" ? (
-        <div className="rounded-xl border border-blue-100 bg-blue-50 p-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex items-start gap-3">
-              <Wallet className="mt-0.5 h-5 w-5 text-blue-700" />
-              <div>
-                <p className="text-sm font-bold text-slate-950">You are building a fresh plan</p>
-                <p className="mt-1 text-xs leading-5 text-slate-600">
-                  Start with your investment amount. After you actually buy stocks, save the filled quantities as holdings; use portfolio review later when you want a rebalance check.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMode("rebalance")}
-              className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
-            >
-              I now have holdings to add
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="grid min-w-0 gap-6 2xl:grid-cols-[430px_minmax(0,1fr)]">
+      <div className={`grid min-w-0 gap-5 ${mode === "fresh" ? "" : "xl:grid-cols-[400px_minmax(0,1fr)] xl:items-start"}`}>
         {/* ── INPUT PANEL ─────────────────────────────────────────────────── */}
         <Card
-          title={mode === "fresh" ? "Tell the assistant your budget" : "Your Holdings"}
-          subtitle={mode === "fresh" ? "Nothing is recommended until you generate a plan." : "Stocks you currently own"}
+          title={mode === "fresh" ? "How much do you want to invest?" : "Your holdings"}
+          subtitle={mode === "fresh" ? "Use money you won't need for at least a year. You can change this any time." : "Stocks you own today, with what you paid"}
         >
-          <div className={mode === "fresh" ? "space-y-4" : "grid grid-cols-1 gap-3 md:grid-cols-3"}>
-            <label className="text-xs font-medium text-slate-600">
+          <div className={mode === "fresh" ? "flex flex-col gap-3 md:flex-row md:items-end" : "grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-1"}>
+            <label className={`text-xs font-medium text-slate-600 ${mode === "fresh" ? "md:w-72" : ""}`}>
               {mode === "fresh" ? "Amount to invest (₹)" : "Free cash available (₹)"}
               <input
                 value={cashText}
@@ -673,8 +622,8 @@ export function TradePlanPage() {
               {mode === "rebalance" && <span className="mt-1 block text-[11px] font-normal text-slate-500">Already available in your portfolio.</span>}
             </label>
             {mode === "fresh" ? (
-              <details className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <summary className="cursor-pointer text-xs font-semibold text-slate-600">Advanced sizing setting</summary>
+              <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-600">Advanced: minimum order size</summary>
                 <label className="mt-3 block text-xs font-medium text-slate-600">
                   <TermTooltip term="minimum trade size">Minimum trade size (₹)</TermTooltip>
                   <input
@@ -716,74 +665,22 @@ export function TradePlanPage() {
           )}
 
           {mode === "fresh" && (
-            <div className="mt-5 space-y-4">
-              <details className="rounded-lg border border-blue-100 bg-blue-50 p-4 text-sm leading-6 text-blue-900">
-                <summary className="cursor-pointer font-semibold text-blue-950">How the recommendation is created</summary>
-                <p className="mt-2">
-                  The assistant reads the monthly factor model, market regime, news stress, and daily risk overlay. It then decides whether to deploy, stagger, or wait.
-                </p>
-                <div className="mt-3 grid gap-2">
-                  {[
-                    "The model chooses stocks; you review before acting.",
-                    "Every buy has quantity and a buy zone, not one fixed price.",
-                    "No order is placed automatically.",
-                  ].map((item) => (
-                    <div key={item} className="flex gap-2 rounded-lg border border-blue-100 bg-white/80 p-2 text-xs leading-5 text-blue-900">
-                      <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                      <span>{item}</span>
-                    </div>
-                  ))}
-                </div>
-              </details>
-              <button
-                onClick={handleGenerateRecommendation}
-                disabled={cash <= 0}
-                className="w-full rounded-lg bg-blue-600 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-              >
-                Generate my recommendation
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button onClick={handleGenerateRecommendation} disabled={cash <= 0} className="btn-primary disabled:cursor-not-allowed disabled:opacity-50">
+                {recommendationGenerated ? "Update my plan" : "Generate my recommendation"}
               </button>
-              {recommendationGenerated && (
-                <button
-                  onClick={() => handleSave()}
-                  className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Save this draft plan
-                </button>
-              )}
+              {recommendationGenerated && <button onClick={() => handleSave()} className="btn-ghost">Save this draft plan</button>}
+              <span className="text-xs text-slate-500">Nothing is bought for you. You place the orders with your broker.</span>
             </div>
           )}
 
           {mode === "rebalance" && (
             <div className="mt-5 space-y-5">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="grid gap-2 sm:grid-cols-3">
-                  {[
-                    { id: "manual" as const, label: "Manual", helper: "A few holdings", icon: PencilLine },
-                    { id: "import" as const, label: "CSV import", helper: "Broker export", icon: Upload },
-                    { id: "paste" as const, label: "Paste list", helper: "Fast bulk entry", icon: FileText },
-                  ].map((option) => {
-                    const Icon = option.icon;
-                    const active = holdingEntryMode === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() => setHoldingEntryMode(option.id)}
-                        className={`flex items-start gap-3 rounded-lg border p-3 text-left transition ${
-                          active
-                            ? "border-blue-300 bg-white text-blue-900 shadow-sm"
-                            : "border-transparent bg-transparent text-slate-600 hover:bg-white"
-                        }`}
-                      >
-                        <Icon className={`mt-0.5 h-4 w-4 ${active ? "text-blue-700" : "text-slate-400"}`} />
-                        <span>
-                          <span className="block text-sm font-bold">{option.label}</span>
-                          <span className="mt-0.5 block text-xs">{option.helper}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Add holdings</span>
+                <Segmented label="How to add holdings" value={holdingEntryMode}
+                  options={[{ value: "manual" as const, label: "Manual" }, { value: "import" as const, label: "CSV import" }, { value: "paste" as const, label: "Paste list" }]}
+                  onChange={(v) => setHoldingEntryMode(v)} />
               </div>
 
               {holdingEntryMode === "import" && (
@@ -826,31 +723,9 @@ export function TradePlanPage() {
 
               {holdingCards.length > 0 && (
                 <div className="space-y-3">
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="rounded-lg border border-slate-200 bg-white p-3">
-                      <p className="text-xs font-semibold text-slate-500">Known market subtotal · {preview.intelligence.coverage.valued}/{preview.intelligence.coverage.total} holdings</p>
-                      <p className="mt-1 text-lg font-bold text-slate-950">{formatCurrency(holdingsMarketValue)}</p>
-                      <p className="mt-1 text-xs text-slate-600">Invested amount {formatCurrency(preview.intelligence.costedHoldings ? holdingsInvestedValue : null)} · {preview.intelligence.costedHoldings}/{preview.intelligence.coverage.total} acquisition costs</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-white p-3">
-                      <p className="text-xs font-semibold text-slate-500"><TermTooltip term="unrealized pnl">Unrealized P&L</TermTooltip></p>
-                      <p className={`mt-1 text-lg font-bold ${(holdingsPnl ?? 0) >= 0 ? "text-emerald-700" : "text-red-700"}`}>
-                        {holdingsPnl !== null && holdingsPnl >= 0 ? "+" : ""}{formatCurrency(holdingsPnl)}
-                      </p>
-                      {holdingsInvestedValue > 0 && (
-                        <p className={`mt-0.5 text-xs font-semibold ${(holdingsPnl ?? 0) >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                          {holdingsPnlPct === null ? "Unavailable" : `${(holdingsPnlPct * 100).toFixed(1)}%`}
-                        </p>
-                      )}
-                    </div>
-                    <div className="rounded-lg border border-slate-200 bg-white p-3">
-                      <p className="text-xs font-semibold text-slate-500">In model basket</p>
-                      <p className="mt-1 text-lg font-bold text-slate-950">{modeledHoldingCount}/{holdingCards.length}</p>
-                    </div>
-                  </div>
                   <div className="flex items-center justify-between">
                     <p className="text-sm font-semibold text-slate-900">Current holdings</p>
-                    <Badge color="slate">{holdingCards.length} stocks</Badge>
+                    <span className="text-xs text-slate-500">{holdingCards.length} stocks · {modeledHoldingCount} in model</span>
                   </div>
                   <div className="max-h-[300px] space-y-2 overflow-auto pr-1">
                     {holdingCards.map((holding) => (
@@ -1184,38 +1059,20 @@ export function TradePlanPage() {
             </>
           ) : (
             <>
-              <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">Portfolio value</p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">{formatCurrency(holdingsPricesComplete ? preview.portfolioValue : null)}</p>
+              {!hasHoldings ? (
+                <div className="surface-card p-6 text-sm text-slate-600">
+                  <p className="text-base font-semibold text-slate-900">Add your holdings to get a rebalance plan</p>
+                  <p className="mt-1">Type them in, paste a list or import your broker's CSV on the left. The plan then shows what to buy, trim or hold, share by share.</p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">Executable trades</p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">{executableRows.length}</p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">Paused / ignored</p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">
-                    {preview.rows.filter((row) => ["PAUSED", "WITHHELD"].includes(row.action)).length}
-                  </p>
-                </div>
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <p className="text-xs text-slate-500">Cash after plan</p>
-                  <p className="mt-1 text-lg font-bold text-slate-900">{formatCurrency(preview.cashAfter)}</p>
-                </div>
-              </div>
-
-              {!hasHoldings && (
-                <div className="rounded-xl border border-blue-100 bg-blue-50 p-5 text-sm text-blue-900">
-                  Import or paste holdings to generate your personal trade plan.
-                </div>
-              )}
-
-              {hasHoldings && preview.warnings.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                  {preview.warnings.slice(0, 2).map((warning) => <p key={warning}>{humanizeReasons(warning)}</p>)}
-                </div>
-              )}
+              ) : <>
+                <dl className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                  <Metric label="Holdings value" value={formatCurrency(holdingsMarketValue)} detail={`${holdingCards.length} stocks`} />
+                  <Metric label="Profit / loss" value={<span className={(holdingsPnl ?? 0) >= 0 ? "text-gain" : "text-loss"}>{holdingsPnl !== null && holdingsPnl >= 0 ? "+" : ""}{formatCurrency(holdingsPnl)}</span>} detail={holdingsPnlPct === null ? "add buy prices" : `${(holdingsPnlPct * 100).toFixed(1)}% on cost`} />
+                  <Metric label="Cash for this plan" value={formatCurrency(planCash)} detail={additionalCash > 0 ? `incl. ${formatCurrency(additionalCash)} top-up` : "free cash"} />
+                  <Metric label="Model month" value={snapshot.latestMonth} detail="latest monthly picks" />
+                </dl>
+                <HistoricalModelPlan holdings={holdings} cash={cash + additionalCash} preference={preference} />
+              </>}
 
               <Card
                 title="Check my own stock idea"
@@ -1285,7 +1142,14 @@ export function TradePlanPage() {
                 </div>
               </Card>
 
-              {hasHoldings && <Card title="Monthly Positional View" subtitle="What the assistant understood from your holdings">
+              {hasHoldings && <details className="surface-card group">
+                <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4">
+                  <span><span className="text-[15px] font-semibold text-slate-900">Live engine check</span><span className="ml-2 text-xs text-slate-500">the stricter order engine's view, row by row</span></span>
+                  <span className="text-xs font-semibold text-brand-700 group-open:hidden">Show</span><span className="hidden text-xs font-semibold text-brand-700 group-open:inline">Hide</span>
+                </summary>
+                <div className="space-y-5 border-t border-slate-100 p-5">
+                {preview.warnings.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{preview.warnings.slice(0, 2).map((warning) => <p key={warning}>{humanizeReasons(warning)}</p>)}</div>}
+              <Card title="Monthly Positional View" subtitle="What the assistant understood from your holdings">
                 <p className="text-sm leading-6 text-slate-700">{explanation}</p>
                 <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
                   <p className="font-semibold">How to read this section</p>
@@ -1335,7 +1199,7 @@ export function TradePlanPage() {
                     </div>
                   ))}
                 </div>
-              </Card>}
+              </Card>
 
               <Card
                 title="Recommended Changes"
@@ -1378,15 +1242,13 @@ export function TradePlanPage() {
                   </button>
                 </div>
               </Card>
+                </div>
+              </details>}
             </>
           )}
         </div>
       </div>
 
-      {!dataLoading && mode !== "fresh" && <>
-        <ResearchDivider title="Historical research plan" detail="The same model applied to the holdings above using dated closes · illustrative, cannot place orders" />
-        <HistoricalModelPlan holdings={holdings} cash={cash} preference={preference} />
-      </>}
     </div>
   );
 }

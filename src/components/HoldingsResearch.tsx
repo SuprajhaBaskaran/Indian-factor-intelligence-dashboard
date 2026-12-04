@@ -95,11 +95,11 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
             return {
               symbol: <div><span className="font-semibold text-slate-900">{r.stock.symbol}</span><p className="text-xs text-slate-400">{r.stock.sector}</p></div>,
               target: formatPercent(r.stock.targetWeight, 2),
-              action: <span className={`pill ${tone}`}>{action}</span>,
+              action: <span className={`pill whitespace-nowrap ${tone}`}>{action}</span>,
               shares: r.quantity,
               weight: formatPercent((r.quantity * r.stock.close) / plan.postNav, 2),
               cost: r.cost ? inr(r.cost) : "—",
-              reason: <span className="text-xs leading-5 text-slate-600">{reason}</span>,
+              reason: <span className="block min-w-[300px] max-w-[420px] text-xs leading-5 text-slate-600">{reason}</span>,
             };
           })} />
       </div>

@@ -130,7 +130,7 @@ export function AllocationPage() {
       </Card>
 
       {/* Expected Return / Risk */}
-      <Card title="Expected Return vs Risk" subtitle="Optimizer forecasted metrics">
+      {allocations.some((a) => a.expected_return != null) && <Card title="Expected Return vs Risk" subtitle="Optimizer forecasted metrics">
         <LineChart
           data={expRetData}
           xLabels={xLabels}
@@ -138,10 +138,10 @@ export function AllocationPage() {
           yFormat={(v) => formatPercent(v, 1)}
           height={250}
         />
-      </Card>
+      </Card>}
 
       {/* Turnover + Redundancy */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className={`grid grid-cols-1 gap-6 ${redundancyData.length > 0 ? "lg:grid-cols-2" : ""}`}>
         <Card title="Turnover Over Time" subtitle="Monthly weight change cost">
           <BarChart
             data={turnoverData.slice(-24)}
@@ -149,13 +149,13 @@ export function AllocationPage() {
             height={220}
           />
         </Card>
-        <Card title="Redundancy Score" subtitle="Factor correlation overlap penalty">
+        {redundancyData.length > 0 && <Card title="Redundancy Score" subtitle="Factor correlation overlap penalty">
           <BarChart
             data={redundancyData.slice(-24)}
             yFormat={(v) => formatPercent(v, 0)}
             height={220}
           />
-        </Card>
+        </Card>}
       </div>
 
       {/* Decision History */}
