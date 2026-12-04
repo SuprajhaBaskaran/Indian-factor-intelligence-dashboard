@@ -446,7 +446,8 @@ export function TradePlanPage() {
   const holdingsInvestedValue = preview.intelligence.acquisitionSubtotal;
   const holdingsPnl = preview.intelligence.unrealizedPnl;
   const holdingsPnlPct = holdingsPnl !== null && holdingsInvestedValue > 0 ? holdingsPnl / holdingsInvestedValue : null;
-  const modeledHoldingCount = holdingCards.filter((holding) => holding.planRow && holding.planRow.targetWeight > 0).length;
+  const pickedSymbols = new Set(targets.filter((t) => t.target_weight > 0).map((t) => t.symbol));
+  const modeledHoldingCount = holdingCards.filter((holding) => pickedSymbols.has(holding.symbol)).length;
 
   const cashPlanRows = useMemo(() => cashPlan.rows.map((row) => ({
     stock: <span className="font-semibold text-slate-900">{row.symbol}</span>,
