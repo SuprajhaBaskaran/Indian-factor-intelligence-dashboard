@@ -1,11 +1,11 @@
 import { monthlyPriceResearch } from "@/lib/monthlyPriceResearch";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, ListOrdered, Search, Sparkles, Star } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, Layers, ListOrdered, Search, Sparkles, Star } from "lucide-react";
 import { Card, Metric, SignalBadge, Table } from "@/components/UI";
 import { TermTooltip } from "@/components/TermTooltip";
 import { StockComparison } from "@/components/StockComparison";
 import { SizeTag } from "@/components/Pro";
-import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory } from "@/lib/data";
+import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory, getUniverseExtension, loadUniverseExtension } from "@/lib/data";
 import { formatCurrency } from "@/lib/product";
 import { buildHoldingsResearch } from "@/lib/holdingsResearch";
 import { useUserData } from "@/lib/userData";
@@ -20,7 +20,7 @@ type StockSearchRow = {
   hasPriceData: boolean;
 };
 
-type ListTab = "picks" | "holdings" | "nifty500" | "all";
+type ListTab = "picks" | "holdings" | "lm250" | "nifty500" | "all";
 
 const pct = (n: number | null | undefined, digits = 1) => n == null || !Number.isFinite(n) ? "—" : `${n > 0 ? "+" : ""}${(n * 100).toFixed(digits)}%`;
 const tone = (n: number | null | undefined) => n == null ? "text-slate-500" : n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-slate-600";
@@ -45,6 +45,16 @@ export function StockInspectorPage() {
   const nifty500Audit = getNifty500DataAudit();
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
+  // LargeMidcap 250 stocks outside the model universe: prices only, loaded on demand.
+  const [ext, setExt] = useState(getUniverseExtension());
+  useEffect(() => { let live = true; void loadUniverseExtension().then((x) => { if (live) setExt(x); }); return () => { live = false; }; }, []);
+  const extSymbols = useMemo(() => new Set((ext?.stocks ?? []).map((s) => s.symbol)), [ext]);
+  const extStats = useMemo(() => {
+    if (!ext) return new Map<string, NonNullable<ReturnType<typeof buildHoldingsResearch>>["stocks"][number]>();
+    const industry = new Map(ext.stocks.map((s) => [s.symbol, s.industry]));
+    const research = buildHoldingsResearch(ext.stocks.map((s) => ({ symbol: s.symbol, quantity: 1 })));
+    return new Map((research?.stocks ?? []).map((s) => [s.symbol, { ...s, sector: industry.get(s.symbol) ?? s.sector }]));
+  }, [ext]);
 
   // Searchable list: tracked Nifty 200 names plus the wider Nifty 500 list.
   const { bySymbol, searchableStocks } = useMemo(() => {
@@ -58,8 +68,12 @@ export function StockInspectorPage() {
         hasPriceData: priceCoverage.has(member.symbol),
       });
     }
+    for (const s of ext?.stocks ?? []) {
+      const existing = map.get(s.symbol);
+      map.set(s.symbol, { ...existing, symbol: s.symbol, name: existing?.name && existing.name !== s.symbol ? existing.name : s.name, sector: existing?.sector ?? s.industry, hasPriceData: true });
+    }
     return { bySymbol: map, searchableStocks: [...map.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)) };
-  }, [stockNames, nifty500Rows, priceCoverage]);
+  }, [stockNames, nifty500Rows, priceCoverage, ext]);
 
   // Dated daily statistics for every tracked stock, plus the user's holdings.
   const universe = useMemo(() => buildHoldingsResearch(stockNames.map((s) => ({ symbol: s.symbol, quantity: 1 }))), [stockNames]);
@@ -97,7 +111,8 @@ export function StockInspectorPage() {
   const n500Rows = n500?.rows.slice(0, 100) ?? [];
   const selectedCandidate = n500?.rows.find((item) => item.symbol === normalized);
   const selected = bySymbol.get(normalized);
-  const stat = stats.get(normalized) ?? null;
+  const stat = stats.get(normalized) ?? extStats.get(normalized) ?? null;
+  const isExt = extSymbols.has(normalized) && !tracked.has(normalized);
   const held = heldMap.get(normalized) ?? null;
   const signals = useMemo(() => getSignalEvents(normalized).slice(-20).reverse(), [normalized]);
   const prices = getStockPrices(normalized);
@@ -130,7 +145,9 @@ export function StockInspectorPage() {
   const sectorPeers = stat ? picks.filter((p) => p.sector === stat.sector && p.symbol !== normalized).slice(0, 4) : [];
   const steadierPeers = stat && stat.targetWeight === 0 ? picks.filter((p) => p.sector === stat.sector).slice(0, 4) : sectorPeers;
 
-  const verdict = !stat && !monthly && !selectedCandidate
+  const verdict = isExt
+    ? { title: "Nifty LargeMidcap 250 · not in the model yet", body: `One of the ${extSymbols.size} LargeMidcap 250 stocks added for research beyond the Nifty 200. Its prices and risk come from NSE's price archives, but the model cannot score it until its quarterly results history is loaded, so it cannot appear in picks or My Plan yet.`, tone: "border-sky-200 bg-sky-50/70" }
+    : !stat && !monthly && !selectedCandidate
     ? { title: "Not enough price data", body: "This stock is on the exchange list but there is not enough price history here to analyse it.", tone: "border-slate-200 bg-slate-50" }
     : stat && stat.targetWeight > 0
       ? { title: `In the ${monthName(modelMonth)} model picks`, body: `The model holds it at ${formatPercent(stat.targetWeight, 1)} of the portfolio for its ${stat.factors.join(" + ") || "factor"} score${stat.factors.length > 1 ? "s" : ""}. ${riskLabel ? `Its daily swings are ${riskLabel.text.toLowerCase()}, so it suits the ${riskLabel.fits} risk level${riskLabel.fits.includes(",") || riskLabel.fits.includes("and") ? "s" : ""}.` : ""}`, tone: "border-emerald-200 bg-emerald-50/70" }
@@ -142,12 +159,14 @@ export function StockInspectorPage() {
     query ? searchResults.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }))
     : tab === "picks" ? picks.map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <span className="text-xs font-semibold tabular-nums text-slate-700">{formatPercent(s.targetWeight, 1)}</span>, badge: heldMap.has(s.symbol) ? <Briefcase size={11} className="text-brand-600" /> : undefined }))
     : tab === "holdings" ? (mine?.stocks ?? []).map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <Move v={s.priceChange} />, badge: s.targetWeight > 0 ? <Star size={11} className="text-emerald-600" /> : undefined }))
+    : tab === "lm250" ? (ext?.stocks ?? []).map((s) => ({ symbol: s.symbol, name: s.name, sector: s.industry, right: extStats.get(s.symbol) ? <Move v={extStats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">monthly</span> }))
     : tab === "nifty500" ? n500Rows.map((r) => ({ symbol: r.symbol, name: r.name, sector: r.sector, right: <span className={`text-[11px] font-semibold ${r.recommendation === "AI candidate" ? "text-emerald-700" : "text-amber-700"}`}>#{r.rank}</span> }))
     : searchableStocks.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }));
 
   const tabs: { id: ListTab; label: string; icon: typeof Sparkles; count: number }[] = [
     { id: "picks", label: "Model picks", icon: Sparkles, count: picks.length },
     ...(holdings.length ? [{ id: "holdings" as const, label: "My stocks", icon: Briefcase, count: mine?.stocks.length ?? holdings.length }] : []),
+    ...(ext?.stocks.length ? [{ id: "lm250" as const, label: "LargeMidcap 250", icon: Layers, count: ext.stocks.length }] : []),
     { id: "nifty500", label: "Nifty 500 ranked", icon: ListOrdered, count: n500Rows.length },
     { id: "all", label: "All", icon: Search, count: searchableStocks.length },
   ];
@@ -162,11 +181,15 @@ export function StockInspectorPage() {
         {universe && <p className="text-xs text-slate-500">Prices to {day(universe.last)} · picks for {monthName(modelMonth)}</p>}
       </div>
 
-      <div role="note" aria-label="Stock universes" className="surface-card grid gap-3 p-4 text-sm md:grid-cols-2">
+      <div role="note" aria-label="Stock universes" className={`surface-card grid gap-3 p-4 text-sm ${ext?.stocks.length ? "lg:grid-cols-3" : "md:grid-cols-2"}`}>
         <div className="flex gap-3">
           <span className="pill pill-brand h-fit shrink-0">Nifty 200</span>
           <p className="text-slate-600"><span className="font-semibold text-slate-900">Model picks and My Plan use the Nifty 200.</span> The full factor model (value, quality, momentum, low volatility) scores the {stockNames.length} tracked Nifty 200 stocks and picks {picks.length} for {monthName(modelMonth) || "this month"}. Tags show company size: <SizeTag symbol="RELIANCE" /> and<span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">Top 100</span> are large companies, <span className="rounded bg-amber-50 px-1.5 py-px text-[10px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Mid</span> are mid-sized. In My Plan you can limit picks to the biggest 50 or 100.</p>
         </div>
+        {ext?.stocks.length ? <div className="flex gap-3">
+          <span className="pill pill-brand h-fit shrink-0">LM 250</span>
+          <p className="text-slate-600"><span className="font-semibold text-slate-900">Nifty LargeMidcap 250: prices now, model next.</span> {ext.stocks.length} more large and mid-sized companies from NSE's LargeMidcap 250 list, with prices and risk. They join the model once their quarterly results history is loaded.</p>
+        </div> : null}
         <div className="flex gap-3">
           <span className="pill pill-neutral h-fit shrink-0">Nifty 500</span>
           <p className="text-slate-600"><span className="font-semibold text-slate-900">Nifty 500 is for discovery only.</span> The {n500Rows.length} names under "Nifty 500 ranked" use a simpler price-only ranking (momentum, volatility, drawdown). They are leads to research, not model picks.</p>
@@ -200,7 +223,7 @@ export function StockInspectorPage() {
               <button key={r.symbol} type="button" role="option" aria-selected={normalized === r.symbol} onClick={() => choose(r.symbol)}
                 className={`flex w-full items-center gap-3 border-l-2 px-3 py-2 text-left transition-colors ${normalized === r.symbol ? "border-brand-600 bg-brand-50/70" : "border-transparent hover:bg-slate-50"}`}>
                 <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}{tracked.has(r.symbol) && <SizeTag symbol={r.symbol} />}</p>
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}{tracked.has(r.symbol) ? <SizeTag symbol={r.symbol} /> : extSymbols.has(r.symbol) && <span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">LM 250</span>}</p>
                   <p className="truncate text-[11px] text-slate-500">{r.name && r.name !== r.symbol ? `${r.name} · ` : ""}{r.sector || "—"}</p>
                 </div>
                 {r.right}
@@ -219,7 +242,7 @@ export function StockInspectorPage() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-2xl font-semibold tracking-tight text-slate-900">{normalized}</h3>
-                  {tracked.has(normalized) ? <SizeTag symbol={normalized} className="text-[11px]" /> : <span className="pill pill-neutral">Nifty 500 only</span>}
+                  {tracked.has(normalized) ? <SizeTag symbol={normalized} className="text-[11px]" /> : isExt ? <span className="pill pill-brand">LargeMidcap 250 · research only</span> : <span className="pill pill-neutral">Nifty 500 only</span>}
                   {stat && stat.targetWeight > 0 && <span className="pill pill-gain">In model picks</span>}
                   {held && <span className="pill pill-brand">You hold {held.quantity}</span>}
                   {riskLabel && <span className={`pill ${riskLabel.tone}`}>{riskLabel.text}</span>}
