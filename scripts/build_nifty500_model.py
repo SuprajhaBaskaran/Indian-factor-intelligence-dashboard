@@ -64,6 +64,7 @@ OUT = long_path("public/data/universe/nifty500_model.json")
 LIST = long_path("data_input/nse_index_lists/ind_nifty500list.csv")
 
 TOP_K = 30
+PICKS = 50                  # names in the published Momentum + Low Volatility portfolio
 MIN_PRICE_MONTHS = 13
 REPORT_LAG_MONTHS = 6       # FY ending March Y is usable from end-September Y
 COST = 0.001                # per side, for the comparison backtest
@@ -88,7 +89,7 @@ def add_months(m: str, k: int) -> str:
 
 # ── Prices: one split-adjusted history per company ────────────────────────
 px = pd.read_parquet(bundle / "nifty500_historical_daily_prices_by_isin.parquet",
-                     columns=["date", "symbol", "isin", "close"])
+                     columns=["date", "symbol", "isin", "close", "traded_value"])
 px = px[px.close > 0].sort_values(["date", "isin"])
 px["date"] = px.date.astype(str)
 
@@ -136,7 +137,7 @@ px["ret"] = px.ret.fillna(0.0)
 splits_found = int(split.notna().sum())
 px["idx"] = (1 + px.ret).groupby(px.entity).cumprod()
 px["month"] = px.date.str[:7]
-monthly = px.groupby(["entity", "month"]).agg(idx=("idx", "last"), close=("close", "last"), date=("date", "last")).reset_index()
+monthly = px.groupby(["entity", "month"]).agg(idx=("idx", "last"), close=("close", "last"), date=("date", "last"), tv=("traded_value", "median")).reset_index()
 bundle_last_month = px.month.max()
 
 # Extend past the bundle with the snapshot (model stocks) and the extension
@@ -287,6 +288,7 @@ def zscore(s: pd.Series, higher=True) -> pd.Series:
 # ── Monthly scores, baskets and targets ───────────────────────────────────
 allocations = {a["month"]: a for a in json.loads((SNAP / "factor_allocations.json").read_text()) if a.get("applied_factor_weights")}
 targets_by_month: dict[str, dict[str, float]] = {}
+previous_by_month: dict[str, dict[str, float]] = {}
 latest_rows, latest_baskets, coverage = [], {}, []
 for m in sorted(allocations):
     if m not in wide.index or m < all_months[0]:
@@ -338,14 +340,21 @@ for m in sorted(allocations):
         for e, v in top.items():
             appetite[e] += fw * (1.0 if spread <= 1e-12 else (v - lo) / spread)
             sources[e].append(fname)
+    # Previous rule, kept for comparison: factor sleeves stacked by allocation.
     alloc = build_target_weights(dict(appetite), sectors={e: sectors[e] for e in appetite}, constraints=CONSTRAINTS)
+    previous_by_month[m] = {e: round(w, 6) for e, w in alloc.weights.items() if round(w, 6) > 0}
+    # Published rule: the 50 best on the average of Momentum and Low Volatility,
+    # equal weight, under the same limits. Chosen on 2016-2020 results only and
+    # confirmed on 2021-2026 (see the validation block in the output).
+    mlv = pd.concat([scores["Momentum"].rename("m"), scores["Low Volatility"].rename("v")], axis=1).dropna().mean(axis=1).sort_values(ascending=False).head(PICKS)
+    alloc = build_target_weights({e: 1.0 for e in mlv.index}, sectors={e: sectors[e] for e in mlv.index}, constraints=CONSTRAINTS)
     tw = {e: round(w, 6) for e, w in alloc.weights.items() if round(w, 6) > 0}
     targets_by_month[m] = tw
     latest_rows = [{
-        "month": m, "symbol": newest[e], "target_weight": w, "factor_sources": sources[e],
-        "combined_score": round(appetite[e], 6), "sector": current_isin_entity.get(e, sectors[e]),
+        "month": m, "symbol": newest[e], "target_weight": w, "factor_sources": ["Momentum", "Low Volatility"],
+        "combined_score": round(float(mlv[e]), 6), "sector": current_isin_entity.get(e, sectors[e]),
         "regime_label": allocations[m].get("regime_label"),
-    } for e, w in sorted(tw.items(), key=lambda kv: -kv[1])]
+    } for e, w in sorted(tw.items(), key=lambda kv: (-kv[1], -float(mlv[kv[0]])))]
     latest_baskets = {"month": m, "weights": weights, "baskets": baskets}
 
 # ── Comparison backtest on one price basis ────────────────────────────────
@@ -397,11 +406,13 @@ for m in common:
     names = [e for e in uni if e in wide.columns and not math.isnan(wide.at[m, e])]
     ew[m] = {e: 1 / len(names) for e in names}
 index_rets = [idx200[add_months(m, 1)] / idx200[m] - 1 for m in common]
+
 backtest = {
     "months": [add_months(m, 1) for m in common],
     "start": common[0] if common else None,
     "method": "Each month's targets held from that month-end close to the next, on split-adjusted closes (dividends excluded), less 0.10% per traded side. The Nifty 200 model uses its published targets on the same prices.",
     "nifty500Model": stats(run(targets_by_month, common), common),
+    "nifty500Previous": stats(run(previous_by_month, common), common),
     "nifty200Model": stats(run(n200, common), common),
     "nifty500EqualWeight": stats(run(ew, common), common),
     # Same stocks chosen with hindsight: only companies in today's index. The
@@ -409,6 +420,24 @@ backtest = {
     # backtest run on today's Nifty 200 list.
     "todaysMembersEqualWeight": stats(run(ew_today, common), common),
     "nifty200Index": stats(index_rets, common),
+}
+
+def split_stats(book):
+    out = {}
+    for label, ms in (("train", [m for m in common if m <= "2020-12"]), ("test", [m for m in common if m >= "2021-01"])):
+        st = stats(run(book, ms), ms)
+        out[label] = {k: st[k] for k in ("cagr", "maxDrawdown", "sharpeLike")}
+    return out
+
+
+validation = {
+    "rule": f"Top {PICKS} Nifty 500 stocks on the average of Momentum and Low Volatility scores, equal weight, 5% per stock and 30% per sector limits.",
+    "selection": "Construction rules were compared on 2016-2020 only; this one had the best return per unit of risk. 2021-2026 was then used once to confirm it.",
+    "trainMonths": [m for m in common if m <= "2020-12"][0:1] + [m for m in common if m <= "2020-12"][-1:],
+    "testMonths": [m for m in common if m >= "2021-01"][0:1] + [m for m in common if m >= "2021-01"][-1:],
+    "model": split_stats(targets_by_month),
+    "previous": split_stats(previous_by_month),
+    "equalWeight": split_stats(ew),
 }
 
 latest = coverage[-1] if coverage else {}
@@ -421,6 +450,7 @@ doc = {
     "coverage": {"latest": latest, "history": coverage, "splitsAdjusted": splits_found, "pricesThrough": bundle_last_month,
                  "reportLagMonths": REPORT_LAG_MONTHS},
     "backtest": backtest,
+    "validation": validation,
     "sources": [
         "Membership: Nifty 500 point-in-time reconstruction (third party), used from each list's availability date; current NSE list after Sep 2026.",
         "Prices: NSE daily closes, split-adjusted by joining ISINs and standard split/bonus ratios; recent months from NSE archives.",

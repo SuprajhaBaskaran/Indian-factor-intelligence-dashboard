@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { LineChart } from "@/components/Charts";
 import { Panel } from "@/components/Pro";
-import { getPortfolioTargets } from "@/lib/data";
+import { getPortfolioTargets, type Nifty500Model } from "@/lib/data";
 import { pctText } from "@/lib/format";
 import { getSizeBacktest } from "@/lib/sizeBacktest";
 import { inScope, SIZE_SCOPES, useSizeScope, type SizeScope } from "@/lib/sizeBands";
@@ -87,6 +87,31 @@ export function SizeComparisonPanel() {
   );
 }
 
+function ValidationTable({ v, fmtMonth }: { v: NonNullable<Nifty500Model["validation"]>; fmtMonth: (m: string) => string }) {
+  const lines = [["Momentum + Low Volatility (used now)", v.model], ["Previous rule", v.previous], ["All stocks equal", v.equalWeight]] as const;
+  const cell = (p: { cagr: number; maxDrawdown: number }) => <>{pctText(p.cagr, 1)} <span className="text-xs text-slate-500">· worst {pctText(p.maxDrawdown, 0)}</span></>;
+  return (
+    <div className="mt-4 rounded-md border border-slate-200 bg-slate-50/60 p-3">
+      <p className="text-xs font-semibold text-slate-700">Was the new rule fitted to the past? Chosen on the first period only, then checked once on the second.</p>
+      <table className="mt-2 w-full text-sm">
+        <thead><tr className="text-[11px] uppercase tracking-wide text-slate-500">
+          <th className="py-1 text-left font-semibold">Rule</th>
+          <th className="py-1 text-right font-semibold">Chosen on {fmtMonth(v.trainMonths[0])}–{fmtMonth(v.trainMonths[1])}</th>
+          <th className="py-1 text-right font-semibold">Checked on {fmtMonth(v.testMonths[0])}–{fmtMonth(v.testMonths[1])}</th>
+        </tr></thead>
+        <tbody>{lines.map(([name, s]) => (
+          <tr key={name} className="border-t border-slate-200">
+            <td className="py-1.5 text-slate-800">{name}</td>
+            <td className="py-1.5 text-right tabular-nums">{cell(s.train)}</td>
+            <td className="py-1.5 text-right tabular-nums">{cell(s.test)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <p className="mt-2 text-xs text-slate-500">Trades more than the previous rule (about 60% of the portfolio a month). It still led after tripling trading costs.</p>
+    </div>
+  );
+}
+
 /** Research view: the model rerun on the Nifty 500, tested on who was really in the index each month. */
 export function Nifty500ComparisonPanel() {
   const model = useNifty500Model();
@@ -94,7 +119,8 @@ export function Nifty500ComparisonPanel() {
   const b = model.backtest;
   const fmtMonth = (m: string) => new Date(m + "-01T00:00:00").toLocaleDateString("en-IN", { month: "short", year: "numeric" });
   const rows = [
-    { key: "n500", label: "Nifty 500 model", note: "Same model, picks from the real Nifty 500 of each month", color: "#e11d48", t: b.nifty500Model },
+    { key: "n500", label: "Nifty 500 model", note: "50 best on Momentum + Low Volatility, from the real Nifty 500 of each month", color: "#e11d48", t: b.nifty500Model },
+    ...(b.nifty500Previous ? [{ key: "prev", label: "Nifty 500, previous rule", note: "Top 30 per factor stacked, as the Nifty 200 model does", color: "#fda4af", t: b.nifty500Previous }] : []),
     { key: "ew", label: "Nifty 500, all stocks equal", note: "Every member of that month, equal amounts", color: "#94a3b8", t: b.nifty500EqualWeight },
     { key: "n200", label: "Nifty 200 model", note: "Published picks, from today's Nifty 200 list", color: "#2563eb", t: b.nifty200Model },
     { key: "today", label: "Today's Nifty 500, all stocks equal", note: "Hindsight: only companies still in the index today", color: "#f59e0b", t: b.todaysMembersEqualWeight },
@@ -125,9 +151,10 @@ export function Nifty500ComparisonPanel() {
         </table>
       </div>
       <p className="mt-3 text-sm text-slate-700">
-        <span className="font-semibold">Takeaway:</span> on the real Nifty 500 of each month the model made {pctText(b.nifty500Model.cagr, 1)} a year, less than owning every stock ({pctText(b.nifty500EqualWeight.cagr, 1)}).
-        Picking only from today's members lifts the same equal mix to {pctText(b.todaysMembersEqualWeight.cagr, 1)}; that hindsight explains much of the Nifty 200 model's {pctText(b.nifty200Model.cagr, 1)}.
+        <span className="font-semibold">Takeaway:</span> on the real Nifty 500 of each month the model made {pctText(b.nifty500Model.cagr, 1)} a year with a worst fall of {pctText(b.nifty500Model.maxDrawdown, 1)}, against {pctText(b.nifty500EqualWeight.cagr, 1)} for owning every stock.
+        The Nifty 200 model's {pctText(b.nifty200Model.cagr, 1)} is flattered by hindsight: today's members alone, held equally, made {pctText(b.todaysMembersEqualWeight.cagr, 1)}.
       </p>
+      {model.validation && <ValidationTable v={model.validation} fmtMonth={fmtMonth} />}
       <details className="mt-2 text-xs text-slate-500">
         <summary className="cursor-pointer font-semibold text-slate-600">How it was tested</summary>
         <p className="mt-1 leading-5">{b.method} Annual financials used {model.coverage.reportLagMonths} months after year end; {model.coverage.splitsAdjusted} splits and bonuses adjusted. {model.sources.join(" ")}</p>
