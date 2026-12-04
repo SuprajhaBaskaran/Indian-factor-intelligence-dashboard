@@ -6,7 +6,7 @@
  * snapshot. It never places orders or changes holdings.
  */
 import { inScope, type SizeScope } from "@/lib/sizeBands";
-import { getDailyStockPrices, getPortfolioTargets, getStocks } from "@/lib/data";
+import { getDailyStockPrices, getNifty500Targets, getPortfolioTargets, getStocks, getUniverseExtension } from "@/lib/data";
 import { portfolioRules } from "@/lib/portfolioEngine";
 import type { RiskPreference } from "@/lib/portfolioInputs";
 
@@ -77,12 +77,20 @@ function describe(symbol: string, window: string[]) {
   };
 }
 
-export function buildHoldingsResearch(holdings: ResearchHolding[]): HoldingsResearch | null {
+/** Which model's targets to use: the published Nifty 200 one, or the Nifty 500 rerun (load it first). */
+export type ModelUniverse = "200" | "500";
+
+export function buildHoldingsResearch(holdings: ResearchHolding[], universe: ModelUniverse = "200"): HoldingsResearch | null {
   const window = sessionWindow();
   if (window.length < 3) return null;
-  const targets = getPortfolioTargets();
+  const targets: { month: string; symbol: string; target_weight: number; factor_sources: string[]; sector?: string }[] =
+    universe === "500" ? getNifty500Targets() : getPortfolioTargets();
   const modelMonth = targets[0]?.month ?? "Unavailable";
-  const meta = new Map(getStocks().map((s) => [s.symbol, s]));
+  const sectorOf = new Map<string, string>([
+    ...(getUniverseExtension()?.stocks ?? []).map((s) => [s.symbol, s.industry] as [string, string]),
+    ...targets.filter((t) => t.sector).map((t) => [t.symbol, t.sector!] as [string, string]),
+    ...getStocks().filter((s) => s.sector).map((s) => [s.symbol, s.sector] as [string, string]),
+  ]);
   const targetBySymbol = new Map(targets.map((t) => [t.symbol, t]));
 
   const merged = new Map<string, ResearchHolding>();
@@ -102,7 +110,7 @@ export function buildHoldingsResearch(holdings: ResearchHolding[]): HoldingsRese
     const target = targetBySymbol.get(symbol);
     return {
       symbol, quantity, held, ...stats,
-      sector: meta.get(symbol)?.sector ?? "Unknown",
+      sector: sectorOf.get(symbol) ?? "Unknown",
       avgPrice: avgPrice ?? null,
       value: stats.close * quantity,
       acquisition: avgPrice !== undefined ? avgPrice * quantity : null,

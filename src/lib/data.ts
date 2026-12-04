@@ -224,6 +224,43 @@ export function loadUniverseExtension(): Promise<UniverseExtension | null> {
   return universeExtensionLoad;
 }
 
+/* ── Nifty 500 model ─────────────────────────────────────────────────────
+ * The same factor model rerun on the Nifty 500 by scripts/build_nifty500_model.py,
+ * with point-in-time membership. Loaded on demand; its stocks are priced from
+ * the snapshot or the extension above. */
+export interface Nifty500Track { cagr: number; vol: number; maxDrawdown: number; sharpeLike: number | null; curve: number[] }
+export interface Nifty500Model {
+  generatedAt: string;
+  modelMonth: string;
+  targets: (Omit<PortfolioTarget, "allocation_method"> & { sector: string })[];
+  coverage: { latest: { month: string; members: number; priced: number; modelled: number; membership: string }; splitsAdjusted: number; pricesThrough: string; reportLagMonths: number };
+  backtest: {
+    months: string[]; start: string; method: string;
+    nifty500Model: Nifty500Track; nifty200Model: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
+  };
+  sources: string[];
+}
+let nifty500Model: Nifty500Model | null = null;
+let nifty500ModelLoad: Promise<Nifty500Model | null> | null = null;
+
+export function getNifty500Model(): Nifty500Model | null {
+  return nifty500Model;
+}
+
+/** The Nifty 500 model and the extension prices its picks need. */
+export function loadNifty500Model(): Promise<Nifty500Model | null> {
+  nifty500ModelLoad ??= Promise.all([
+    fetch("/data/universe/nifty500_model.json").then((r) => r.ok ? r.json() as Promise<Nifty500Model> : null),
+    loadUniverseExtension(),
+  ]).then(([model]) => (nifty500Model = model)).catch(() => null);
+  return nifty500ModelLoad;
+}
+
+/** Latest Nifty 500 model targets, shaped like the published Nifty 200 ones. */
+export function getNifty500Targets(): (PortfolioTarget & { sector: string })[] {
+  return (nifty500Model?.targets ?? []).map((t) => ({ ...t, allocation_method: "constrained_water_fill" }));
+}
+
 /** Every retained daily price row, for market-wide summaries. */
 export function getAllDailyStockPrices(): readonly DailyPricePoint[] {
   return dailyPrices;

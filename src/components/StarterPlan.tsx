@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { CalendarClock, Check, ClipboardCopy, Download, ShieldCheck, Sparkles } from "lucide-react";
 import { Card, Metric, Table } from "@/components/UI";
-import { getStocks } from "@/lib/data";
+import { getStocks, getUniverseExtension } from "@/lib/data";
+import { useNifty500Model } from "@/lib/nifty500";
 import { RESEARCH_FEE } from "@/lib/holdingsResearch";
 import type { RiskPreference } from "@/lib/portfolioInputs";
 import { buildStarterPlan, starterProfiles } from "@/lib/starterPlan";
@@ -16,11 +17,18 @@ export function StarterPlan({ cash, preference: saved = "moderate", onRecordBoug
   { cash: number; preference?: RiskPreference; onRecordBought?: (rows: { symbol: string; quantity: number; avgPrice: number }[]) => void }) {
   const [preference, setPreference] = useState<RiskPreference>(saved);
   const [scope] = useSizeScope();
-  const plan = useMemo(() => buildStarterPlan(cash, preference, scope), [cash, preference, scope]);
+  const n500 = useNifty500Model(scope === "500");
+  const waiting = scope === "500" && !n500;
+  const plan = useMemo(() => waiting ? null : buildStarterPlan(cash, preference, scope), [cash, preference, scope, waiting]);
   const scopeLabel = SIZE_SCOPES.find((o) => o.value === scope)!.label.toLowerCase();
-  const names = useMemo(() => new Map(getStocks().filter((s) => s.name && s.name !== s.symbol).map((s) => [s.symbol, s.name])), []);
+  // Not memoised: the Nifty 500 names arrive with the extension after first render.
+  const names = new Map([
+    ...(getUniverseExtension()?.stocks ?? []).map((s) => [s.symbol, s.name] as [string, string]),
+    ...getStocks().filter((s) => s.name && s.name !== s.symbol).map((s) => [s.symbol, s.name] as [string, string]),
+  ]);
   const [copied, setCopied] = useState(false);
 
+  if (waiting && cash > 0) return <Card title="Your starter plan"><p className="text-sm text-slate-600">Loading the Nifty 500 model…</p></Card>;
   if (!(cash > 0)) return <Card title="Your starter plan"><p className="text-sm text-slate-600">Enter the amount you want to invest to see which stocks to buy, how many shares and when.</p></Card>;
   if (!plan || !plan.rows.length) return (
     <Card title="Your starter plan">

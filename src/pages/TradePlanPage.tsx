@@ -4,6 +4,8 @@ import { useAuth } from "@/lib/auth";
 import { Badge, Card, Metric, SignalBadge, Table } from "@/components/UI";
 import { PageHeader, Segmented } from "@/components/Pro";
 import { SizeScopePicker } from "@/components/SizeScope";
+import { useSizeScope } from "@/lib/sizeBands";
+import { useNifty500Model } from "@/lib/nifty500";
 import { TermTooltip } from "@/components/TermTooltip";
 import { markFreshMoneyIncluded, readUserExperience } from "@/lib/userExperience";
 import {
@@ -294,6 +296,8 @@ export function TradePlanPage() {
   const preview = useMemo(() => buildTradePlan(holdings, invalidDraft ? NaN : planCash, minimumTradeValue, preference, portfolioVersion), [holdings, planCash, minimumTradeValue, preference, portfolioVersion, invalidDraft]);
   const cashPlan = useMemo(() => buildCashDeploymentPlan(invalidDraft ? NaN : planCash, [], minimumTradeValue, holdings, preference, portfolioVersion), [planCash, minimumTradeValue, holdings, preference, portfolioVersion, invalidDraft]);
   const targets = getPortfolioTargets();
+  const [sizeScope] = useSizeScope();
+  const nifty500 = useNifty500Model(sizeScope === "500");
   const stocks = getStocks();
   const recommendationUniverses = getRecommendationUniverses();
   const modelExampleSymbols = useMemo(() => {
@@ -446,7 +450,7 @@ export function TradePlanPage() {
   const holdingsInvestedValue = preview.intelligence.acquisitionSubtotal;
   const holdingsPnl = preview.intelligence.unrealizedPnl;
   const holdingsPnlPct = holdingsPnl !== null && holdingsInvestedValue > 0 ? holdingsPnl / holdingsInvestedValue : null;
-  const pickedSymbols = new Set(targets.filter((t) => t.target_weight > 0).map((t) => t.symbol));
+  const pickedSymbols = new Set((sizeScope === "500" && nifty500 ? nifty500.targets : targets).filter((t) => t.target_weight > 0).map((t) => t.symbol));
   const modeledHoldingCount = holdingCards.filter((holding) => pickedSymbols.has(holding.symbol)).length;
 
   const cashPlanRows = useMemo(() => cashPlan.rows.map((row) => ({

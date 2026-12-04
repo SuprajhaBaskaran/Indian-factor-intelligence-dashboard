@@ -6,8 +6,9 @@ import { SizeTag } from "@/components/Pro";
 import { inScope, SIZE_SCOPES, useSizeScope } from "@/lib/sizeBands";
 import {
   buildHoldingsResearch, buildResearchPlan, RESEARCH_FEE, RESEARCH_MINIMUM_ORDER,
-  type HoldingsResearch, type ResearchHolding,
+  type HoldingsResearch, type ModelUniverse, type ResearchHolding,
 } from "@/lib/holdingsResearch";
+import { useNifty500Model } from "@/lib/nifty500";
 import type { RiskPreference } from "@/lib/portfolioInputs";
 
 const inr = (n: number, digits = 2) =>
@@ -31,10 +32,10 @@ export function ResearchDivider({ title, detail }: { title: string; detail: stri
   );
 }
 
-function useResearch(holdings: ResearchHolding[]) {
+function useResearch(holdings: ResearchHolding[], universe: ModelUniverse = "200", ready = true) {
   const key = holdings.map((h) => `${h.symbol}:${h.quantity}:${h.avgPrice ?? ""}`).join("|");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => buildHoldingsResearch(holdings), [key]);
+  return useMemo(() => ready ? buildHoldingsResearch(holdings, universe) : null, [key, universe, ready]);
 }
 
 function Unavailable({ title }: { title: string }) {
@@ -45,11 +46,13 @@ function Unavailable({ title }: { title: string }) {
 
 export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "moderate" }:
   { holdings: ResearchHolding[]; cash: number; preference?: RiskPreference }) {
-  const research = useResearch(holdings);
   const [scope] = useSizeScope();
+  const n500 = useNifty500Model(scope === "500");
+  const research = useResearch(holdings, scope === "500" ? "500" : "200", scope !== "500" || !!n500);
   const scopeInfo = SIZE_SCOPES.find((o) => o.value === scope)!;
   const [cashText, setCashText] = useState<string | null>(null);
   const cash = cashText === null ? savedCash : Math.max(0, Math.min(100_000_000, Number(cashText) || 0));
+  if (scope === "500" && !n500) return <Card title="Historical model-based plan"><p className="text-sm text-slate-500">Loading the Nifty 500 model…</p></Card>;
   if (!research || (!research.stocks.length && !research.candidates.length)) return <Unavailable title="Historical model-based plan" />;
   const plan = buildResearchPlan(research, cash, preference, scope);
   const trades = plan.rows.filter((r) => r.buy || r.sell).length;

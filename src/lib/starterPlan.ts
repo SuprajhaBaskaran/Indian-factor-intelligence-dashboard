@@ -69,7 +69,7 @@ function percentile(values: number[], p: number) {
 }
 
 export function buildStarterPlan(cash: number, preference: RiskPreference = "moderate", scope: SizeScope = "200"): StarterPlan | null {
-  const all = buildHoldingsResearch([]);
+  const all = buildHoldingsResearch([], scope === "500" ? "500" : "200");
   const research = all && { ...all, candidates: all.candidates.filter((c) => inScope(c.symbol, scope)) };
   if (!research || !research.candidates.length || !(cash > 0)) return null;
   const profile = starterProfiles[preference] ?? starterProfiles.moderate;
