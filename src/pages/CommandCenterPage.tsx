@@ -8,7 +8,7 @@ import { buildHoldingsResearch } from "@/lib/holdingsResearch";
 import type { ResearchNoticeState } from "@/lib/researchNotices";
 import { buildStarterPlan } from "@/lib/starterPlan";
 import { TermTooltip } from "@/components/TermTooltip";
-import { formatPercent, getOverviewData, getMarketIndex, getMacroData } from "@/lib/data";
+import { formatPercent, getOverviewData, getMarketIndex, getMacroData, getLatestMacroReading } from "@/lib/data";
 import { formatCurrency, getDecisionSnapshot, buildTradePlan, explainInvestorModel } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 
@@ -203,7 +203,7 @@ export function CommandCenterPage({
           <div>
             <p className="text-sm leading-6 text-slate-600">{explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible).replace(/ ?Personal proposals are withheld[^.]*\./, "")}</p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              {[["10Y G-Sec", latestMacro?.ten_year_yield != null ? `${latestMacro.ten_year_yield.toFixed(2)}%` : "—"], ["USD/INR", latestMacro?.usd_inr?.toFixed(2) ?? "—"]].map(([k, v]) => (
+              {[["10Y G-Sec", getLatestMacroReading("ten_year_yield") ? `${getLatestMacroReading("ten_year_yield")!.value.toFixed(2)}%` : "—"], ["USD/INR", getLatestMacroReading("usd_inr")?.value.toFixed(2) ?? "—"]].map(([k, v]) => (
                 <div key={k} className="rounded-md border border-slate-200 px-3 py-2"><p className="text-slate-500">{k}</p><p className="mt-0.5 font-semibold tabular-nums text-slate-900">{v}</p></div>
               ))}
             </div>

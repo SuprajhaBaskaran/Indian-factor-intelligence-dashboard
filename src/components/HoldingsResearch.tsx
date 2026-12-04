@@ -18,6 +18,7 @@ const inr0 = (n: number) => inr(n, 0);
 const day = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 const signed = (n: number, text: string) => <span className={n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-slate-600"}>{n > 0 ? "+" : ""}{text}</span>;
 const pct = (n: number) => signed(n, formatPercent(n, 2));
+const monthLabel = (m: string) => /^\d{4}-\d{2}$/.test(m) ? new Date(m + "-01T00:00:00").toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : m;
 
 export function ResearchDivider({ title, detail }: { title: string; detail: string }) {
   return (
@@ -61,7 +62,7 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
 
   return (
     <Card title="Historical model-based plan"
-      subtitle={`Illustrative allocation · ${research.modelMonth} model targets · ${scopeInfo.label} (${scopeInfo.short}) · ${day(research.last)} observed closes · ${preference} limits`}>
+      subtitle={`${monthLabel(research.modelMonth)} picks · ${scopeInfo.label} · prices ${day(research.last)} · ${preference} limits`}>
       <GuardrailNotice guardrails={guardrails} className="mb-4" />
       <div className="flex flex-wrap items-end gap-4">
         <label className="text-sm font-medium text-slate-700">
@@ -132,10 +133,8 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
         </div>
       )}
       {research.unpriced.length > 0 && <p className="mt-3 text-xs text-slate-500">Left out because no dated close was found: {research.unpriced.join(", ")}.</p>}
-      <p className="mt-3 text-xs leading-5 text-slate-500">
-        Uses your saved holdings and the {research.modelMonth} research targets. {plan.limits.reserve * 100}% cash reserve, {inr0(RESEARCH_MINIMUM_ORDER)} order minimum,
-        estimated fees of {(RESEARCH_FEE * 100).toFixed(2)}% per side, and sale proceeds stay unsettled while buys are sized.
-        This scenario cannot place orders, change holdings or establish strategy performance.
+      <p className="mt-3 text-xs text-slate-500">
+        {plan.limits.reserve * 100}% cash kept · {inr0(RESEARCH_MINIMUM_ORDER)} minimum order · {(RESEARCH_FEE * 100).toFixed(2)}% fees · sale money not reused until it settles. Suggestions only: nothing is traded.
       </p>
     </Card>
   );
@@ -246,10 +245,8 @@ function Analytics({ research }: { research: HoldingsResearch }) {
           drawdown: <span className={x.drawdown <= -0.05 ? "text-loss" : ""}>{formatPercent(x.drawdown, 2)}</span>,
           factor: x.factors.length ? <span className="pill pill-brand">{x.factors.join(", ")}</span> : <span className="text-xs text-slate-400">No {research.modelMonth} selection</span>,
         }))} />
-      <p className="mt-3 text-xs leading-5 text-slate-500">
-        {bench !== null && <>The comparison is the equal-weight average raw move of every tracked Nifty 200 stock over the same sessions ({formatPercent(bench, 2)}). </>}
-        Volatility is the standard deviation of session-to-session changes. Raw closes are not adjusted for dividends, splits or bonuses, so moves and drawdowns include those effects.
-        {anyAction && " * marks a single-session fall large enough to suggest a corporate action."}
+      <p className="mt-3 text-xs text-slate-500">
+        {bench !== null && <>Average stock moved {formatPercent(bench, 1)} over the same days. </>}Prices are not adjusted for dividends or splits.{anyAction && " * a one-day fall that looks like a split or bonus."}
       </p>
     </Card>
   );

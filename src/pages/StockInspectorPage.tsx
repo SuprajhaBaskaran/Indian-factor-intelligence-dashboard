@@ -1,13 +1,13 @@
 import { monthlyPriceResearch } from "@/lib/monthlyPriceResearch";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, Layers, ListOrdered, Search, Sparkles, Star } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Briefcase, ChevronRight, Layers, Search, Sparkles, Star } from "lucide-react";
 import { Card, Metric, SignalBadge, Table } from "@/components/UI";
-import { TermTooltip } from "@/components/TermTooltip";
 import { StockComparison } from "@/components/StockComparison";
 import { SizeTag } from "@/components/Pro";
 import { formatPercent, getNifty500DataAudit, getRecommendationUniverses, getSignalEvents, getDailyStockPrices, getStockPrices, getMonthlyPriceCoverage, getStocks, getFactorBaskets, loadFactorBasketHistory, getUniverseExtension, loadUniverseExtension } from "@/lib/data";
 import { formatCurrency } from "@/lib/product";
 import { buildHoldingsResearch } from "@/lib/holdingsResearch";
+import { useNifty500Model } from "@/lib/nifty500";
 import { useUserData } from "@/lib/userData";
 import type { StockPricePoint, StockSignalEvent } from "@/types";
 
@@ -20,7 +20,7 @@ type StockSearchRow = {
   hasPriceData: boolean;
 };
 
-type ListTab = "picks" | "holdings" | "lm250" | "nifty500" | "all";
+type ListTab = "picks" | "holdings" | "nifty500" | "all";
 
 const pct = (n: number | null | undefined, digits = 1) => n == null || !Number.isFinite(n) ? "—" : `${n > 0 ? "+" : ""}${(n * 100).toFixed(digits)}%`;
 const tone = (n: number | null | undefined) => n == null ? "text-slate-500" : n > 0 ? "text-gain" : n < 0 ? "text-loss" : "text-slate-600";
@@ -41,16 +41,14 @@ export function StockInspectorPage() {
 
   const priceCoverage = getMonthlyPriceCoverage();
   const stockNames = getStocks();
-  const tracked = useMemo(() => new Set(stockNames.map((s) => s.symbol)), [stockNames]);
   const nifty500Audit = getNifty500DataAudit();
   const recommendationUniverses = getRecommendationUniverses();
   const nifty500Rows = useMemo(() => nifty500Audit?.rows || [], [nifty500Audit]);
   // LargeMidcap 250 stocks outside the model universe: prices only, loaded on demand.
   const [ext, setExt] = useState(getUniverseExtension());
   useEffect(() => { let live = true; void loadUniverseExtension().then((x) => { if (live) setExt(x); }); return () => { live = false; }; }, []);
-  const extSymbols = useMemo(() => new Set((ext?.stocks ?? []).map((s) => s.symbol)), [ext]);
-  const lmStocks = useMemo(() => (ext?.stocks ?? []).filter((s) => s.lm250), [ext]);
-  const lmSymbols = useMemo(() => new Set(lmStocks.map((s) => s.symbol)), [lmStocks]);
+  const n500Model = useNifty500Model();
+  const n500Picks = useMemo(() => new Map((n500Model?.targets ?? []).map((t) => [t.symbol, t])), [n500Model]);
   const extStats = useMemo(() => {
     if (!ext) return new Map<string, NonNullable<ReturnType<typeof buildHoldingsResearch>>["stocks"][number]>();
     const industry = new Map(ext.stocks.map((s) => [s.symbol, s.industry]));
@@ -110,12 +108,10 @@ export function StockInspectorPage() {
     : [];
 
   const n500 = recommendationUniverses?.universes.nifty500 ?? null;
-  const n500Rows = n500?.rows.slice(0, 100) ?? [];
   const selectedCandidate = n500?.rows.find((item) => item.symbol === normalized);
   const selected = bySymbol.get(normalized);
   const stat = stats.get(normalized) ?? extStats.get(normalized) ?? null;
-  const isExt = extSymbols.has(normalized) && !tracked.has(normalized);
-  const isLm = isExt && lmSymbols.has(normalized);
+  const n500Pick = n500Picks.get(normalized) ?? null;
   const held = heldMap.get(normalized) ?? null;
   const signals = useMemo(() => getSignalEvents(normalized).slice(-20).reverse(), [normalized]);
   const prices = getStockPrices(normalized);
@@ -130,49 +126,35 @@ export function StockInspectorPage() {
   const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
   const effectiveChart = chartMode === "daily" && daily.length > 2 ? "daily" : hasMonthly ? "monthly" : "daily";
 
-  const [showResearchRank, setShowResearchRank] = useState(false);
   const [factorLoad, setFactorLoad] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const archivedFactors = factorLoad === "ready" ? getFactorBaskets().filter((row) => row.symbol === normalized) : [];
   const factorMonth = archivedFactors.map((row) => row.month).sort().at(-1);
-  const researchRank = useMemo(() => {
-    if (!showResearchRank) return null;
-    const histories = nifty500Rows.flatMap((member) => { const analysis = monthlyPriceResearch(member.symbol); return analysis ? [{ symbol: member.symbol, ...analysis }] : []; });
-    const end = histories.map((row) => row.end).sort().at(-1);
-    const rows = histories.filter((row) => row.end === end).sort((a, b) => b.momentum - a.momentum || a.symbol.localeCompare(b.symbol));
-    return { end, rows };
-  }, [showResearchRank, nifty500Rows]);
-
   const modelMonth = universe?.modelMonth ?? "";
   const riskBand = stat ? volRank(stat.volatility) : null;
   const riskLabel = riskBand === null ? null : riskBand < 0.35 ? { text: "Steadier than most", tone: "pill-gain", fits: "Careful, Balanced and Growth" } : riskBand < 0.75 ? { text: "Average swings", tone: "pill-neutral", fits: "Balanced and Growth" } : { text: "Bigger swings", tone: "pill-warn", fits: "Growth" };
   const sectorPeers = stat ? picks.filter((p) => p.sector === stat.sector && p.symbol !== normalized).slice(0, 4) : [];
   const steadierPeers = stat && stat.targetWeight === 0 ? picks.filter((p) => p.sector === stat.sector).slice(0, 4) : sectorPeers;
 
-  const verdict = isLm
-    ? { title: "Nifty LargeMidcap 250 · not in the model yet", body: `One of the ${lmStocks.length} LargeMidcap 250 stocks added for research beyond the Nifty 200. Its prices and risk come from NSE's price archives, but the model cannot score it until its quarterly results history is loaded, so it cannot appear in picks or My Plan yet.`, tone: "border-sky-200 bg-sky-50/70" }
-    : isExt && !selectedCandidate
-    ? { title: "Nifty 500 · outside the model universe", body: "Its prices and risk come from NSE's price archives. The model only scores the Nifty 200, so it is not a pick and cannot appear in My Plan; use it for research and comparison.", tone: "border-slate-200 bg-slate-50" }
+  const factorsText = (f: string[]) => f.join(" + ") || "model";
+  const verdict = stat && stat.targetWeight > 0
+    ? { title: `Nifty 200 pick for ${monthName(modelMonth)}`, body: `${formatPercent(stat.targetWeight, 1)} weight for ${factorsText(stat.factors)}.${riskLabel ? ` ${riskLabel.text}: suits ${riskLabel.fits}.` : ""}${n500Pick ? " Also a Nifty 500 pick." : ""}`, tone: "border-emerald-200 bg-emerald-50/70" }
+    : n500Pick
+    ? { title: `Nifty 500 pick for ${monthName(n500Pick.month)}`, body: `${formatPercent(n500Pick.target_weight, 1)} weight for ${factorsText(n500Pick.factor_sources)}. Choose Nifty 500 in My Plan to include it.`, tone: "border-emerald-200 bg-emerald-50/70" }
     : !stat && !monthly && !selectedCandidate
-    ? { title: "Not enough price data", body: "This stock is on the exchange list but there is not enough price history here to analyse it.", tone: "border-slate-200 bg-slate-50" }
-    : stat && stat.targetWeight > 0
-      ? { title: `In the ${monthName(modelMonth)} model picks`, body: `The model holds it at ${formatPercent(stat.targetWeight, 1)} of the portfolio for its ${stat.factors.join(" + ") || "factor"} score${stat.factors.length > 1 ? "s" : ""}. ${riskLabel ? `Its daily swings are ${riskLabel.text.toLowerCase()}, so it suits the ${riskLabel.fits} risk level${riskLabel.fits.includes(",") || riskLabel.fits.includes("and") ? "s" : ""}.` : ""}`, tone: "border-emerald-200 bg-emerald-50/70" }
-      : selectedCandidate
-        ? { title: `Not in the model picks · Nifty 500 rank #${selectedCandidate.rank}`, body: `It is not in this month's picks. A separate price-only ranking of the Nifty 500 lists it as "${selectedCandidate.recommendation}" with a 12-month move of ${pct(selectedCandidate.ret12m ?? null)}${selectedCandidate.latestMonth ? ` as of ${monthName(selectedCandidate.latestMonth)}` : ""} (the tiles below use the latest prices). Treat that as a lead to research, not a buy signal.`, tone: "border-amber-200 bg-amber-50/70" }
-        : { title: "Not in this month's model picks", body: held ? "You hold it, but the model does not currently pick it. That alone is not a reason to sell; review it at your next monthly rebalance." : "The model has not picked it this month. You can still study its prices below or compare it with a stock that is picked.", tone: "border-slate-200 bg-slate-50" };
+    ? { title: "Not enough price data", body: "Too little price history to analyse it yet.", tone: "border-slate-200 bg-slate-50" }
+    : { title: "Not in this month's picks", body: held ? "You hold it, but neither model picks it now. Review it at your next monthly rebalance; that alone is not a reason to sell." : "Neither the Nifty 200 nor the Nifty 500 model picks it this month.", tone: "border-slate-200 bg-slate-50" };
 
   const listRows: { symbol: string; name?: string; sector?: string; right: React.ReactNode; badge?: React.ReactNode }[] =
     query ? searchResults.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }))
     : tab === "picks" ? picks.map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <span className="text-xs font-semibold tabular-nums text-slate-700">{formatPercent(s.targetWeight, 1)}</span>, badge: heldMap.has(s.symbol) ? <Briefcase size={11} className="text-brand-600" /> : undefined }))
     : tab === "holdings" ? (mine?.stocks ?? []).map((s) => ({ symbol: s.symbol, name: bySymbol.get(s.symbol)?.name, sector: s.sector, right: <Move v={s.priceChange} />, badge: s.targetWeight > 0 ? <Star size={11} className="text-emerald-600" /> : undefined }))
-    : tab === "lm250" ? lmStocks.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.industry, right: extStats.get(s.symbol) ? <Move v={extStats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">monthly</span> }))
-    : tab === "nifty500" ? n500Rows.map((r) => ({ symbol: r.symbol, name: r.name, sector: r.sector, right: <span className={`text-[11px] font-semibold ${r.recommendation === "AI candidate" ? "text-emerald-700" : "text-amber-700"}`}>#{r.rank}</span> }))
+    : tab === "nifty500" ? (n500Model?.targets ?? []).map((t) => ({ symbol: t.symbol, name: bySymbol.get(t.symbol)?.name, sector: t.sector, right: <span className="text-xs font-semibold tabular-nums text-slate-700">{formatPercent(t.target_weight, 1)}</span>, badge: heldMap.has(t.symbol) ? <Briefcase size={11} className="text-brand-600" /> : undefined }))
     : searchableStocks.map((s) => ({ symbol: s.symbol, name: s.name, sector: s.sector, right: stats.get(s.symbol) ? <Move v={stats.get(s.symbol)!.priceChange} /> : <span className="text-[11px] text-slate-400">{s.hasPriceData ? "monthly" : "limited"}</span> }));
 
   const tabs: { id: ListTab; label: string; icon: typeof Sparkles; count: number }[] = [
-    { id: "picks", label: "Model picks", icon: Sparkles, count: picks.length },
+    { id: "picks", label: "Nifty 200 picks", icon: Sparkles, count: picks.length },
+    ...(n500Model ? [{ id: "nifty500" as const, label: "Nifty 500 picks", icon: Layers, count: n500Model.targets.length }] : []),
     ...(holdings.length ? [{ id: "holdings" as const, label: "My stocks", icon: Briefcase, count: mine?.stocks.length ?? holdings.length }] : []),
-    ...(lmStocks.length ? [{ id: "lm250" as const, label: "LargeMidcap 250", icon: Layers, count: lmStocks.length }] : []),
-    { id: "nifty500", label: "Nifty 500 ranked", icon: ListOrdered, count: n500Rows.length },
     { id: "all", label: "All", icon: Search, count: searchableStocks.length },
   ];
 
@@ -181,24 +163,10 @@ export function StockInspectorPage() {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Stocks</h2>
-          <p className="mt-1 text-sm text-slate-500">Browse this month's model picks, your own stocks or any Nifty 500 name, then see the price, the risk and what the model thinks.</p>
+          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-slate-500">Price, risk and model view for every Nifty 500 stock. Size:
+            {["RELIANCE", "TATAPOWER", "LAURUSLABS", "CUPID"].map((x) => <SizeTag key={x} symbol={x} />)}</p>
         </div>
         {universe && <p className="text-xs text-slate-500">Prices to {day(universe.last)} · picks for {monthName(modelMonth)}</p>}
-      </div>
-
-      <div role="note" aria-label="Stock universes" className={`surface-card grid gap-3 p-4 text-sm ${ext?.stocks.length ? "lg:grid-cols-3" : "md:grid-cols-2"}`}>
-        <div className="flex gap-3">
-          <span className="pill pill-brand h-fit shrink-0">Nifty 200</span>
-          <p className="text-slate-600"><span className="font-semibold text-slate-900">Model picks and My Plan use the Nifty 200.</span> The full factor model (value, quality, momentum, low volatility) scores the {stockNames.length} tracked Nifty 200 stocks and picks {picks.length} for {monthName(modelMonth) || "this month"}. Tags show company size: <SizeTag symbol="RELIANCE" /> and<span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">Top 100</span> are large companies, <span className="rounded bg-amber-50 px-1.5 py-px text-[10px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200">Mid</span> are mid-sized. In My Plan you can limit picks to the biggest 50 or 100.</p>
-        </div>
-        {ext?.stocks.length ? <div className="flex gap-3">
-          <span className="pill pill-brand h-fit shrink-0">LM 250</span>
-          <p className="text-slate-600"><span className="font-semibold text-slate-900">Nifty LargeMidcap 250: prices now, model next.</span> {lmStocks.length} more large and mid-sized companies from NSE's LargeMidcap 250 list, with prices and risk. They join the model once their quarterly results history is loaded.</p>
-        </div> : null}
-        <div className="flex gap-3">
-          <span className="pill pill-neutral h-fit shrink-0">Nifty 500</span>
-          <p className="text-slate-600"><span className="font-semibold text-slate-900">Nifty 500 is for discovery only.</span> The {n500Rows.length} names under "Nifty 500 ranked" use a simpler price-only ranking (momentum, volatility, drawdown). They are leads to research, not model picks.{ext ? ` Every Nifty 500 stock now has NSE prices and risk figures you can open.` : ""}</p>
-        </div>
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
@@ -228,13 +196,12 @@ export function StockInspectorPage() {
               <button key={r.symbol} type="button" role="option" aria-selected={normalized === r.symbol} onClick={() => choose(r.symbol)}
                 className={`flex w-full items-center gap-3 border-l-2 px-3 py-2 text-left transition-colors ${normalized === r.symbol ? "border-brand-600 bg-brand-50/70" : "border-transparent hover:bg-slate-50"}`}>
                 <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}{tracked.has(r.symbol) ? <SizeTag symbol={r.symbol} /> : lmSymbols.has(r.symbol) ? <span className="rounded bg-sky-50 px-1.5 py-px text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">LM 250</span> : extSymbols.has(r.symbol) && <span className="rounded bg-slate-100 px-1.5 py-px text-[10px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">N500</span>}</p>
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">{r.symbol}{r.badge}<SizeTag symbol={r.symbol} /></p>
                   <p className="truncate text-[11px] text-slate-500">{r.name && r.name !== r.symbol ? `${r.name} · ` : ""}{r.sector || "—"}</p>
                 </div>
                 {r.right}
               </button>
             ))}
-            {!query && tab === "nifty500" && n500?.validationNote && <p className="border-t border-slate-100 p-3 text-[11px] leading-4 text-slate-500">{n500.validationNote}</p>}
           </div>
           {holdingsError && <p className="border-t border-slate-100 p-3 text-xs text-amber-700">Your saved stocks could not be loaded, so My stocks is hidden.</p>}
         </aside>
@@ -247,8 +214,9 @@ export function StockInspectorPage() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-2xl font-semibold tracking-tight text-slate-900">{normalized}</h3>
-                  {tracked.has(normalized) ? <SizeTag symbol={normalized} className="text-[11px]" /> : isLm ? <span className="pill pill-brand">LargeMidcap 250 · research only</span> : <span className="pill pill-neutral">Nifty 500 · research only</span>}
-                  {stat && stat.targetWeight > 0 && <span className="pill pill-gain">In model picks</span>}
+                  <SizeTag symbol={normalized} className="text-[11px]" />
+                  {stat && stat.targetWeight > 0 && <span className="pill pill-gain">Nifty 200 pick</span>}
+                  {n500Pick && <span className="pill pill-gain">Nifty 500 pick</span>}
                   {held && <span className="pill pill-brand">You hold {held.quantity}</span>}
                   {riskLabel && <span className={`pill ${riskLabel.tone}`}>{riskLabel.text}</span>}
                 </div>
@@ -277,7 +245,7 @@ export function StockInspectorPage() {
               <Metric label="1-month range" value={stat ? `${formatCurrency(stat.low)} – ${formatCurrency(stat.high)}` : "—"} detail={avg20 && last ? `${last.close >= avg20 ? "above" : "below"} its 20-day average of ${formatCurrency(avg20)}` : undefined} />
               <Metric label="Daily swing" value={stat ? formatPercent(stat.volatility, 2) : "—"} detail={riskBand !== null ? `steadier than ${Math.round((1 - riskBand) * 100)}% of tracked stocks` : "typical move per session"} />
               <Metric label="Worst fall (1 month)" value={<span className={stat && stat.drawdown <= -0.05 ? "text-loss" : ""}>{stat ? formatPercent(stat.drawdown, 1) : "—"}</span>} detail="peak to trough" />
-              <Metric label="Model weight" value={stat && stat.targetWeight > 0 ? formatPercent(stat.targetWeight, 2) : "Not picked"} detail={stat?.factors.length ? stat.factors.join(" + ") : `${monthName(modelMonth || "2026-01")} picks`} />
+              <Metric label="Model weight" value={stat && stat.targetWeight > 0 ? formatPercent(stat.targetWeight, 2) : n500Pick ? formatPercent(n500Pick.target_weight, 2) : "Not picked"} detail={stat && stat.targetWeight > 0 ? `Nifty 200 · ${stat.factors.join(" + ")}` : n500Pick ? `Nifty 500 · ${n500Pick.factor_sources.join(" + ")}` : `${monthName(modelMonth || "2026-01")} picks`} />
               <Metric label="Worst fall (12 months)" value={monthly ? formatPercent(monthly.drawdown, 1) : "—"} detail={monthly ? `monthly swing ${formatPercent(monthly.volatility, 1)}` : undefined} />
             </dl> : null}
             {held && <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-100 bg-slate-50/60 px-5 py-3 text-sm">
@@ -322,7 +290,7 @@ export function StockInspectorPage() {
 
           <details className="surface-card group">
             <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4 text-sm font-semibold text-slate-900">
-              More research: model signal history, factor scores and price rankings
+              More research: signal history and factor scores
               <ChevronRight size={16} className="text-slate-400 transition-transform group-open:rotate-90" />
             </summary>
             <div className="space-y-5 border-t border-slate-100 p-5">
@@ -341,22 +309,6 @@ export function StockInspectorPage() {
                   data={archivedFactors.filter((row) => row.month === factorMonth).map((row) => ({ factor: row.factor_name, month: row.month, score: Number.isFinite(row.factor_score) ? row.factor_score.toFixed(3) : "—", rank: row.factor_rank ?? "—" }))} />
                   : <p className="text-sm text-slate-600">No archived factor scores for this stock.</p>)}
               </div>}
-              {selectedCandidate && <div className="rounded-md border border-slate-200 p-3.5 text-sm">
-                <p className="font-semibold text-slate-900">Nifty 500 price ranking · #{selectedCandidate.rank} {selectedCandidate.recommendation}</p>
-                <p className="mt-1 text-slate-600">Score {(selectedCandidate.score ?? 0).toFixed(2)} · confidence {formatPercent(selectedCandidate.confidence, 0)} · 12-month move {pct(selectedCandidate.ret12m ?? null)} · yearly swing {formatPercent(selectedCandidate.vol12m, 1)}</p>
-                {n500 && <p className="mt-1 text-xs text-slate-500">{n500.method}</p>}
-              </div>}
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-900"><TermTooltip term="momentum">3-month price momentum ranking</TermTooltip></h4>
-                  <button type="button" className="btn-ghost py-1.5" onClick={() => setShowResearchRank((value) => !value)}>{showResearchRank ? "Hide ranking" : "Calculate price-only ranking"}</button>
-                </div>
-                {researchRank && <div className="mt-3">
-                  <p className="mb-2 text-xs text-slate-500">{researchRank.rows.length} stocks ranked{researchRank.end ? ` to ${researchRank.end}` : ""}. Raw closes can include splits and bonuses.</p>
-                  {researchRank.rows.length > 0 && <Table maxHeight="300px" columns={[{ key: "rank", label: "Rank" }, { key: "symbol", label: "Stock" }, { key: "move", label: "3-month move", align: "right" }, { key: "vol", label: "Monthly swing", align: "right" }, { key: "drawdown", label: "Worst fall", align: "right" }]}
-                    data={researchRank.rows.map((row, index) => ({ rank: index + 1, symbol: <button className="font-semibold text-brand-700 hover:underline" onClick={() => choose(row.symbol)}>{row.symbol}</button>, move: <span className={tone(row.momentum)}>{pct(row.momentum)}</span>, vol: formatPercent(row.volatility, 1), drawdown: formatPercent(row.drawdown, 1) }))} />}
-                </div>}
-              </div>
             </div>
           </details>
           </>}

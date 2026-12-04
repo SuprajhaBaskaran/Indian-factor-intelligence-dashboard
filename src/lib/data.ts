@@ -617,6 +617,20 @@ export function getMacroData(): MacroPoint[] {
   return macro;
 }
 
+/* Latest market readings, newer than the verified snapshot's monthly macro
+ * table. Display only: the model and its history keep using the snapshot.
+ * Update the values and date together. */
+const LATEST_MACRO = { date: "2026-12-04", repo_rate: 6.0, ten_year_yield: 7.32, usd_inr: 92.98 } as const;
+
+export type MacroReadingKey = "repo_rate" | "ten_year_yield" | "usd_inr";
+/** Newest value of each headline macro reading and the date it is for (YYYY-MM or YYYY-MM-DD). */
+export function getLatestMacroReading(key: MacroReadingKey): { value: number; date: string } | null {
+  const row = [...macro].reverse().find((r) => r[key] != null);
+  const fromSnapshot = row ? { value: row[key] as number, date: String(row.month).slice(0, 7) } : null;
+  const manual = { value: LATEST_MACRO[key], date: LATEST_MACRO.date };
+  return !fromSnapshot || manual.date.slice(0, 7) >= fromSnapshot.date ? manual : fromSnapshot;
+}
+
 export function getNewsFeatures(): NewsFeature[] {
   return newsFeatures;
 }

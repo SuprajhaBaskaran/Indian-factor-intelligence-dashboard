@@ -102,8 +102,8 @@ export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }:
   const now=Date.now();
   const dataCurrent=quoteReadiness?.status==="ready" && !!clock && Date.parse(clock.checkedAt)<=now && now<=Date.parse(clock.verifiedThrough);
   const freshnessText = observedDate
-    ? `Market observation ${observedDate} · ${dataCurrent ? "verified current" : "dated evidence"}`
-    : "Verified market observation unavailable";
+    ? `Prices to ${new Date(observedDate + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`
+    : "Prices unavailable";
   const items = navigation.filter((item) => !item.adminOnly || isAdmin);
   const current = navigation.find((item) => item.id === currentPage);
   const go = (page: PageId) => {
@@ -135,11 +135,9 @@ export function Layout({ currentPage, onNavigate, isAdmin, children, unread=0 }:
             <button onClick={() => setMobileOpen(true)} aria-label="Open navigation" className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"><Menu size={19} /></button>
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-slate-900">Indian Factor Intelligence <span className="font-normal text-slate-400">/ {current?.label ?? "Updates"}</span></p>
-              <p className="hidden text-[11px] text-slate-500 sm:block">Nifty 200 Trading Assistant</p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-3 text-[11px] text-slate-500">
-            <span className="hidden rounded border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-600 md:inline">Monthly Positional Model</span>
             <span className="hidden items-center gap-1.5 rounded border border-slate-200 px-2 py-1 sm:flex">
               <span className={`h-1.5 w-1.5 rounded-full ${dataCurrent ? "bg-emerald-500" : "bg-amber-500"}`} />
               <span>{freshnessText}</span>

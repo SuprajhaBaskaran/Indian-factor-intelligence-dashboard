@@ -169,7 +169,7 @@ function AppInner() {
   return <Layout currentPage={route} onNavigate={navigate} isAdmin={isAdmin} unread={unread}>
     <div className="mb-4 text-xs text-slate-500">
       {snapshot
-        ? `Source cutoff ${snapshot.manifest.information_cutoff} · ${decision?.decision_status === "preview" ? "Preliminary research preview" : decision?.decision_status === "finalized" ? "Finalized model decision" : "Research output"}`
+        ? (decision?.decision_status === "finalized" ? "Final model decision for this month" : "Preliminary model view: final picks come after month end")
         : "Published historical baseline · Verified current stock execution unavailable"}
     </div>
     {historical&&<p role="note" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm font-medium">Historical Research Mode · 27 November 2026 observations · fictional account and planning only</p>}

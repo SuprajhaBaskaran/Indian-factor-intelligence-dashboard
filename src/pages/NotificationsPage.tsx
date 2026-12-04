@@ -54,7 +54,7 @@ export function NotificationsPage({rows,error,refresh,change,openHolding,setting
     {matches.slice(current*10,current*10+10).map(row=><Card key={row.id} title={row.category.replaceAll("_"," ")+" · "+row.subject}>
       <p className="text-sm">{row.severity} · {row.status} · {row.acknowledgedAt?"Acknowledged":row.readAt?"Read":"Unread"}</p>
       <p className="mt-2 text-sm">{row.detail}</p>
-      <p className="text-xs text-slate-600">Observed {row.observedAt} · Generated {row.generatedAt} · Snapshot {row.snapshotId} · Cutoff {row.cutoff} · {row.rule}</p>
+      <p className="text-xs text-slate-500">Prices to {String(row.observedAt).slice(0, 10)}</p>
       {row.value!==null&&<p className="text-xs">Observed value {row.value.toFixed(4)}{row.threshold!==null?` · threshold ${row.threshold}`:""}</p>}
       <p className="text-xs text-slate-600">Descriptive condition{row.evaluation.horizon?` · Future evaluation window ${row.evaluation.horizon} eligible sessions`:""}</p>
       <div className="mt-2 flex flex-wrap gap-3 text-sm">

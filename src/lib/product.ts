@@ -261,13 +261,14 @@ export function explainInvestorModel(regime:string|undefined, allocation:ReturnT
     ["Momentum",allocation.momentum_weight],["Value",allocation.value_weight],
     ["Quality",allocation.quality_weight],["Low volatility",allocation.low_volatility_weight],
   ] as const : [];
-  const factors=weights.filter(([,weight])=>Number.isFinite(weight))
-    .map(([name,weight])=>name+" "+Math.round(weight*100)+"%").join(", ");
+  const shown=weights.filter(([,weight])=>Number.isFinite(weight));
+  const equal=shown.length>1&&shown.every(([,w])=>Math.abs(w-shown[0][1])<0.005);
+  const factors=equal?"equal across all four factors":shown.map(([name,weight])=>name+" "+Math.round(weight*100)+"%").join(", ");
   return [
-    regime ? `Observed research regime: ${regime}.` : "The market regime is unavailable.",
-    factors ? `Published factor allocation: ${factors}.` : "Factor weights are unavailable.",
-    decision ? `Published strategic stance: ${decision}.` : "The strategic decision is unavailable.",
-    `Market risk overlay: ${risk}.`,
+    regime ? `Market: ${regime}.` : "",
+    factors ? `Mix: ${factors}.` : "",
+    decision ? `Stance: ${decision.toLowerCase()}.` : "",
+    `Risk overlay: ${risk.toLowerCase()}.`,
     eligible===undefined ? "" : eligible ? "Review the eligible proposal and its cash constraints in My Plan."
       : "Personal proposals are withheld until verified prices and eligible targets are available.",
   ].filter(Boolean).join(" ");
