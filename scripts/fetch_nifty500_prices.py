@@ -1,4 +1,6 @@
-"""Collect NSE closing prices for the Nifty LargeMidcap 250 stocks we do not track yet.
+"""Collect NSE closing prices for Nifty 500 / LargeMidcap 250 stocks outside the model universe.
+
+usage: python scripts/fetch_nifty500_prices.py <out.json> <symbols.json> <sessions.json>
 
 Sources (NSE public archives):
   * sec_bhavdata_full_DDMMYYYY.csv          (Sep 2019 onwards)
@@ -37,7 +39,7 @@ def rows_for(day: dt.date):
             out = {}
             for row in csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))):
                 row = {k.strip(): (v or "").strip() for k, v in row.items() if k}
-                if row.get("SERIES") == "EQ" and row.get("SYMBOL") in SYMBOLS:
+                if row.get("SERIES") in ("EQ", "BE", "RR") and row.get("SYMBOL") in SYMBOLS and not (row.get("SERIES") != "EQ" and row["SYMBOL"] in out):
                     f = lambda k: float(row[k]) if row.get(k) not in ("", "-", None) else None
                     out[row["SYMBOL"]] = (f("OPEN_PRICE"), f("HIGH_PRICE"), f("LOW_PRICE"), f("CLOSE_PRICE"), f("TTL_TRD_QNTY"))
             return out, url
@@ -50,7 +52,7 @@ def rows_for(day: dt.date):
     out = {}
     for row in csv.DictReader(io.StringIO(text)):
         row = {k.strip(): (v or "").strip() for k, v in row.items() if k}
-        if row.get("SERIES") == "EQ" and row.get("SYMBOL") in SYMBOLS:
+        if row.get("SERIES") in ("EQ", "BE", "RR") and row.get("SYMBOL") in SYMBOLS and not (row.get("SERIES") != "EQ" and row["SYMBOL"] in out):
             f = lambda k: float(row[k]) if row.get(k) else None
             out[row["SYMBOL"]] = (f("OPEN"), f("HIGH"), f("LOW"), f("CLOSE"), f("TOTTRDQTY"))
     return out, url
