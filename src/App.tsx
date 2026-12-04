@@ -19,6 +19,7 @@ import { useMonitoring } from "@/lib/useMonitoring";
 import { countUnread } from "@/lib/notifications";
 import { HistoricalAccount, HistoricalPanel, HistoricalNotices, historicalNoticeCount } from "@/pages/HistoricalResearchPilot";
 import { NotificationsPage } from "@/pages/NotificationsPage";
+import { GuardrailsPage } from "@/pages/GuardrailsPage";
 import { useResearchNotices } from "@/lib/researchNotices";
 
 const pathFor: Record<PageId, string> = {
@@ -30,6 +31,7 @@ const pathFor: Record<PageId, string> = {
   notifications: "/notifications",
   "performance-trust": "/trust",
   "advanced-research": "/research",
+  guardrails: "/guardrails",
   "admin-status": "/admin-status",
 };
 
@@ -44,6 +46,7 @@ function routeFromPath(): PageId {
     "/notifications": "notifications",
     "/trust": "performance-trust",
     "/research": "advanced-research",
+    "/guardrails": "guardrails",
     "/admin-status": "admin-status",
   };
   return pages[path] || "command-center";
@@ -157,6 +160,7 @@ function AppInner() {
     : route === "notifications" ? historical ? <HistoricalNotices acknowledged={acknowledged} onAcknowledge={id=>setAcknowledged(ids=>[...new Set([...ids,id])])} /> : <NotificationsPage {...monitoring} research={research} openHolding={symbol=>navigate("stock-inspector",symbol)} onNavigate={page=>navigate(page)} />
     : route === "performance-trust" ? <PerformanceTrustPage />
     : route === "advanced-research" ? <AdvancedResearchPage />
+    : route === "guardrails" ? <GuardrailsPage />
     : isAdmin ? <AdminStatusPage /> : null;
 
   const snapshot = getSnapshotStatus();

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import {
   Activity, Bell, BriefcaseBusiness, ChartNoAxesCombined, LayoutDashboard,
   LogOut, Menu, Search, Settings, ShieldCheck, TrendingUp, X,
+  LockKeyhole,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { getSnapshotStatus } from "@/lib/data";
@@ -16,6 +17,7 @@ export type PageId =
   | "notifications"
   | "performance-trust"
   | "advanced-research"
+  | "guardrails"
   | "admin-status";
 
 type Props = {
@@ -34,6 +36,7 @@ const navigation: { id: PageId; label: string; icon: typeof LayoutDashboard; sec
   { id: "stock-inspector", label: "Stocks", icon: Search, section: "Research" },
   { id: "performance-trust", label: "Trust", icon: ShieldCheck, section: "Research" },
   { id: "advanced-research", label: "Research", icon: Activity, section: "Research" },
+  { id: "guardrails", label: "Guardrails", icon: LockKeyhole, section: "System" },
   { id: "admin-status", label: "Admin Status", icon: Settings, section: "System", adminOnly: true },
 ];
 

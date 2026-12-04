@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { History } from "lucide-react";
 import { Card, Metric, Table } from "@/components/UI";
 import { formatPercent } from "@/lib/data";
-import { SizeTag } from "@/components/Pro";
+import { GuardrailNotice, SizeTag } from "@/components/Pro";
+import { useGuardrails } from "@/lib/guardrails";
 import { inScope, SIZE_SCOPES, useSizeScope } from "@/lib/sizeBands";
 import {
   buildHoldingsResearch, buildResearchPlan, RESEARCH_FEE, RESEARCH_MINIMUM_ORDER,
@@ -47,6 +48,7 @@ function Unavailable({ title }: { title: string }) {
 export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "moderate" }:
   { holdings: ResearchHolding[]; cash: number; preference?: RiskPreference }) {
   const [scope] = useSizeScope();
+  const guardrails = useGuardrails();
   const n500 = useNifty500Model(scope === "500");
   const research = useResearch(holdings, scope === "500" ? "500" : "200", scope !== "500" || !!n500);
   const scopeInfo = SIZE_SCOPES.find((o) => o.value === scope)!;
@@ -54,12 +56,13 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
   const cash = cashText === null ? savedCash : Math.max(0, Math.min(100_000_000, Number(cashText) || 0));
   if (scope === "500" && !n500) return <Card title="Historical model-based plan"><p className="text-sm text-slate-500">Loading the Nifty 500 model…</p></Card>;
   if (!research || (!research.stocks.length && !research.candidates.length)) return <Unavailable title="Historical model-based plan" />;
-  const plan = buildResearchPlan(research, cash, preference, scope);
+  const plan = buildResearchPlan(research, cash, preference, scope, guardrails);
   const trades = plan.rows.filter((r) => r.buy || r.sell).length;
 
   return (
     <Card title="Historical model-based plan"
       subtitle={`Illustrative allocation · ${research.modelMonth} model targets · ${scopeInfo.label} (${scopeInfo.short}) · ${day(research.last)} observed closes · ${preference} limits`}>
+      <GuardrailNotice guardrails={guardrails} className="mb-4" />
       <div className="flex flex-wrap items-end gap-4">
         <label className="text-sm font-medium text-slate-700">
           Scenario cash
@@ -91,10 +94,13 @@ export function HistoricalModelPlan({ holdings, cash: savedCash, preference = "m
             { key: "reason", label: "Reason" },
           ]}
           data={plan.rows.map((r) => {
-            const action = r.buy ? (r.stock.held ? `Add ${r.buy}` : `Buy ${r.buy}`) : r.sell ? (r.quantity ? `Reduce ${r.sell}` : `Sell ${r.sell}`) : "Hold";
-            const tone = r.buy ? "pill-gain" : r.sell ? "pill-loss" : "pill-neutral";
+            const action = r.buy ? (r.stock.held ? `Add ${r.buy}` : `Buy ${r.buy}`) : r.sell ? (r.quantity ? `Reduce ${r.sell}` : `Sell ${r.sell}`) : r.heldBack && !r.stock.held ? "Held back" : "Hold";
+            const tone = r.buy ? "pill-gain" : r.sell ? "pill-loss" : r.heldBack ? "pill-warn" : "pill-neutral";
             const outside = !inScope(r.stock.symbol, scope);
-            const reason = outside
+            const reason = r.heldBack && !r.buy && !r.sell
+              ? `Model wants more, but held back: ${r.heldBack}`
+              : r.heldBack ? `${r.stock.factors.join(", ") || "Model"} pick. ${r.heldBack}`
+              : outside
               ? `Outside your chosen size (${scopeInfo.label}). ${r.sell ? "The scenario reduces it." : "A sale would be under the order minimum or is held back."}`
               : r.stock.targetWeight > 0 && r.desired === 0
               ? `${r.stock.factors.join(", ") || "Model"} sleeve assigns only ${formatPercent(r.stock.targetWeight, 2)}, less than one whole share at this price.`
