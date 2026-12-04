@@ -23,6 +23,7 @@ import {
 // User-specific holdings and cash are managed through useUserData/Supabase.
 
 import { evaluatePortfolio, type PortfolioContext } from "./portfolioEngine";
+import { humanizeReasonList } from "./reasonText";
 import { type Holding, type RiskPreference } from "./portfolioInputs";
 export type UserHolding = Holding;
 
@@ -212,7 +213,7 @@ export function buildTradePlan(holdings: UserHolding[], cash = 0, minimumTradeVa
     monthlyTradeQuantity:row.proposed ?? 0, finalTradeQuantity:row.feasible ?? 0, latestPrice:row.price === null ? null : row.price/100,
     currentValue:row.observedValue, targetValue:row.desired !== null && row.price !== null ? row.desired*row.price/100 : 0,
     tradeValue:Math.abs(row.feasible??0)*(row.price??0)/100,
-    targetWeight:row.targetWeight, action:row.action, reason:row.reasonCodes.join(" · "),
+    targetWeight:row.targetWeight, action:row.action, reason:humanizeReasonList(row.reasonCodes).join(" · "),
     factorReason:"Snapshot target evidence", sector:row.sector,
   }));
   const largestSector = Object.entries(intelligence.sectors).sort((a,b)=>b[1]-a[1])[0];
@@ -225,7 +226,7 @@ export function buildTradePlan(holdings: UserHolding[], cash = 0, minimumTradeVa
     largestHolding:intelligence.valuation==="verified_current" ? [...rows].filter(r=>r.currentQuantity>0)
       .sort((a,b)=>(b.currentValue??0)-(a.currentValue??0))[0]??null : null,
     largestSector:largestSector ? {sector:largestSector[0],weight:largestSector[1]} : null,
-    warnings:intelligence.reasons,
+    warnings:humanizeReasonList(intelligence.reasons),
   };
 }
 
@@ -234,14 +235,14 @@ export function buildCashDeploymentPlan(cash: number, candidateSymbols: string[]
   const result = evaluatePortfolio({holdings,cash,preference,version,minimumTradeValue,buyOnly:true,candidateSymbols},snapshotPortfolioContext());
   const rows = result.rows.flatMap(row => row.feasible && row.feasible>0 && row.price !== null ? [{
     symbol:row.symbol, quantity:row.feasible, latestPrice:row.price/100, buyValue:row.feasible*row.price/100,
-    modelValue:(row.desired??0)*row.price/100, modelWeight:row.targetWeight, reason:row.reasonCodes.join(" · "),
+    modelValue:(row.desired??0)*row.price/100, modelWeight:row.targetWeight, reason:humanizeReasonList(row.reasonCodes).join(" · "),
   }] : []);
   const minimum = result.proposalEligible ? result.rows.filter(r=>r.price!==null && r.targetWeight>0)
     .map(r=>Math.max(1,Math.ceil(minimumTradeValue*100/(r.price as number)))*(r.price as number)/100)
     .sort((a,b)=>a-b)[0] : undefined;
   return {rows,totalUsed:result.costs.purchase+result.costs.buyCost,cashLeft:result.costs.settledAfter??0,
     minimumNeeded:minimum??0,minimumNeededSymbol:null,action:rows.length?"Deploy":"Wait",
-    message:result.reasons.length?result.reasons.join(" · "):rows.length?"Feasible proposals based on settled cash and estimated costs.":"No purchase meets the applicable cash, minimum size and risk constraints."};
+    message:result.reasons.length?humanizeReasonList(result.reasons).join(" · "):rows.length?"Feasible proposals based on settled cash and estimated costs.":"No purchase meets the applicable cash, minimum size and risk constraints."};
 }
 
 export function formatCurrency(value: number | null): string {

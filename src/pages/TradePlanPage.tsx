@@ -18,7 +18,9 @@ import {
 import { useUserData } from "@/lib/userData";
 import { importHoldings } from "@/lib/portfolioInputs";
 import { HistoricalModelPlan, ResearchDivider } from "@/components/HoldingsResearch";
+import { StarterPlan } from "@/components/StarterPlan";
 import { getDecisionSnapshot } from "@/lib/product";
+import { humanizeReasons, reasonLabel } from "@/lib/reasonText";
 import { getNifty500DataAudit, getPortfolioTargets, getRecommendationUniverses, getStockSymbols, getStocks } from "@/lib/data";
 
 type TradeMode = "fresh" | "rebalance";
@@ -279,7 +281,7 @@ export function TradePlanPage() {
   const planCash = cash + additionalCash;
   const normalizedPlanCashText = String(Number(planCash.toFixed(2)));
   const minimumTradeValue = Number(minimumTradeText || "1000");
-  const holdingIssues = importHoldings(holdingsText).rejected.map(r=>`Row ${r.row} · ${r.reason}`);
+  const holdingIssues = importHoldings(holdingsText).rejected.map(r=>`Row ${r.row} · ${reasonLabel(r.reason)}`);
   const invalidDraft = holdingIssues.length > 0 || !Number.isFinite(cash) || cash < 0 || !Number.isFinite(additionalCash) || additionalCash < 0;
 
   const preview = useMemo(() => buildTradePlan(holdings, invalidDraft ? NaN : planCash, minimumTradeValue, preference, portfolioVersion), [holdings, planCash, minimumTradeValue, preference, portfolioVersion, invalidDraft]);
@@ -462,14 +464,10 @@ export function TradePlanPage() {
       stock: <span className="font-semibold text-slate-900">{row.symbol}</span>,
       current: `${row.currentQuantity} shares`,
       target: formatShareCount(row.targetQuantity),
-      proposed: row.proposedQuantity ?? "Unavailable",
-      feasible: row.action==="WITHHELD" ? "Unavailable" : row.finalTradeQuantity,
+      proposed: row.proposedQuantity ?? "—",
+      feasible: row.action==="WITHHELD" ? "—" : row.finalTradeQuantity,
       action:
-        row.action === "PAUSED" || row.action === "WITHHELD" ? (
-          <Badge color={row.action === "PAUSED" ? "amber" : "slate"}>{row.action}</Badge>
-        ) : (
-          <SignalBadge signal={row.action} />
-        ),
+        <SignalBadge signal={row.action} />,
       amount: formatCurrency(row.tradeValue),
       reason: row.reason,
     })) : [], [filter, hasHoldings, preview.rows]);
@@ -507,6 +505,22 @@ export function TradePlanPage() {
     } catch (error) { setSaveMessage(error instanceof Error ? error.message : "Proposal save failed."); }
   };
 
+  const handleRecordStarterBuys = (bought: { symbol: string; quantity: number; avgPrice: number }[]) => {
+    const spent = bought.reduce((sum, row) => sum + row.quantity * row.avgPrice * 1.002, 0);
+    const merged = new Map(holdings.map((h) => [h.symbol, { ...h }]));
+    for (const row of bought) {
+      const prior = merged.get(row.symbol);
+      if (!prior) { merged.set(row.symbol, { symbol: row.symbol, quantity: row.quantity, avgPrice: row.avgPrice }); continue; }
+      const quantity = prior.quantity + row.quantity;
+      merged.set(row.symbol, { ...prior, quantity, avgPrice: prior.avgPrice !== undefined ? Number(((prior.avgPrice * prior.quantity + row.avgPrice * row.quantity) / quantity).toFixed(2)) : row.avgPrice });
+    }
+    setHoldingsText(holdingsToText([...merged.values()]));
+    setCashText(String(Math.max(0, Math.round((cash - spent) * 100) / 100)));
+    setMode("rebalance");
+    setSaveMessage("The first step is filled in as holdings at the plan prices. Adjust any quantity or price to what your broker actually filled, then press Save My Plan.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const handleGenerateRecommendation = () => {
     setSaveMessage("");
     setRecommendationGenerated(true);
@@ -528,7 +542,7 @@ export function TradePlanPage() {
   const acceptImport = (result: ReturnType<typeof importHoldings>) => {
     if (!result.holdings.length) { setSaveMessage("No valid holdings were imported."); return false; }
     if (result.rejected.length && !window.confirm(
-      `Import only the valid rows? Rejected rows: ${result.rejected.map(r=>`${r.row} (${r.reason})`).join(", ")}`
+      `Import only the valid rows? Rejected rows: ${result.rejected.map(r=>`${r.row} (${reasonLabel(r.reason)})`).join(", ")}`
     )) return false;
     setHoldingsText(holdingsToText(result.holdings));
     return true;
@@ -583,8 +597,8 @@ export function TradePlanPage() {
   const modeSteps = mode === "fresh"
     ? [
         { label: "Enter capital", value: cash > 0 ? formatCurrency(cash) : "Waiting for amount" },
-        { label: "Verify target evidence", value: snapshot.latestMonth },
-        { label: "Output", value: `${cashPlan.rows.length} buy idea${cashPlan.rows.length === 1 ? "" : "s"}` },
+        { label: "Choose your risk level", value: preference === "conservative" ? "Careful" : preference === "aggressive" ? "Growth" : "Balanced" },
+        { label: "Get your buy list", value: cash > 0 ? "Stocks, shares, prices and dates" : "After you enter an amount" },
       ]
     : [
         { label: "Import or enter holdings", value: hasHoldings ? `${holdings.length} stock${holdings.length === 1 ? "" : "s"}` : "Waiting for holdings" },
@@ -594,12 +608,6 @@ export function TradePlanPage() {
 
   return (
     <div className="space-y-6">
-      <Card title="Personal proposal eligibility" subtitle={preview.intelligence.proposalEligible ? "Verified inputs available" : "WITHHELD · independently supported observations remain available"}>
-        <p className="text-sm">{preview.intelligence.proposalEligible ? "Portfolio and target constraints checked." : "A personal proposal requires verified prices, eligible targets, and sufficient portfolio evidence."}</p>
-        <p className="mt-2 text-xs">Costs are illustrative. Estimated buy costs {formatCurrency(preview.intelligence.costs.buyCost)} · sell costs {formatCurrency(preview.intelligence.costs.sellCost)} · unsettled sale proceeds {formatCurrency(preview.intelligence.costs.unsettledNetSale)}.</p>
-        <p className="text-xs">Snapshot {preview.intelligence.provenance.snapshotId ?? "unavailable"} · portfolio version {portfolioVersion ?? "unavailable"}.</p>
-        <button type="button" onClick={handleSaveProposal} disabled={planEdited || !preview.intelligence.proposalEligible || !executableRows.length} className="mt-2 rounded border px-3 py-2 text-sm disabled:opacity-50">Save eligible proposal</button>
-      </Card>
       <div>
         <h2 className="text-xl font-bold text-slate-900">My Plan</h2>
         <p className="mt-1 text-sm text-slate-500">Turn fresh cash or existing holdings into a monthly positional trade plan.</p>
@@ -973,13 +981,15 @@ export function TradePlanPage() {
         <div className="min-w-0 space-y-6">
           {mode === "fresh" ? (
             <>
-              {!recommendationGenerated ? (
+              {!recommendationGenerated && !(cash > 0 && cashPlan.rows.length === 0) ? (
                 <div className="rounded-xl border border-dashed border-blue-200 bg-white p-6 text-center">
                   <p className="text-sm font-semibold text-slate-900">Enter an amount, then generate your plan.</p>
                   <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-slate-500">
                     Your onboarding amount can pre-fill the box, but the recommendation will appear only after you ask for it here.
                   </p>
                 </div>
+              ) : cashPlan.rows.length === 0 ? (
+                <StarterPlan cash={cash} preference={preference} onRecordBought={handleRecordStarterBuys} />
               ) : (
                 <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1001,7 +1011,7 @@ export function TradePlanPage() {
                 </div>
               )}
 
-              {recommendationGenerated && <Card
+              {recommendationGenerated && cashPlan.rows.length > 0 && <Card
                 title="Your generated buy plan"
                 subtitle="Personalized from your amount, the current model basket, and the daily risk overlay."
               >
@@ -1150,14 +1160,14 @@ export function TradePlanPage() {
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div>
                           <p className="text-sm font-bold text-slate-950">{customVerdict.title}</p>
-                          <p className="mt-1 text-sm leading-6 text-slate-700">{customVerdict.detail}</p>
+                          <p className="mt-1 text-sm leading-6 text-slate-700">{humanizeReasons(customVerdict.detail)}</p>
                           {selectedCustomStock && <p className="mt-2 text-xs text-slate-500">{selectedCustomStock.name} · {selectedCustomStock.sector || "Sector unavailable"}</p>}
                           {customReasoningRows.length > 0 && (
                             <div className="mt-4 rounded-lg border border-white/70 bg-white/70 p-3">
                               <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Decision evidence</p>
                               <ul className="mt-2 space-y-1 text-xs leading-5 text-slate-600">
                                 {customReasoningRows.map((reason) => (
-                                  <li key={reason}>- {reason}</li>
+                                  <li key={reason}>- {humanizeReasons(reason)}</li>
                                 ))}
                               </ul>
                             </div>
@@ -1203,7 +1213,7 @@ export function TradePlanPage() {
 
               {hasHoldings && preview.warnings.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                  {preview.warnings.slice(0, 2).map((warning) => <p key={warning}>{warning}</p>)}
+                  {preview.warnings.slice(0, 2).map((warning) => <p key={warning}>{humanizeReasons(warning)}</p>)}
                 </div>
               )}
 
@@ -1249,14 +1259,14 @@ export function TradePlanPage() {
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div>
                           <p className="text-sm font-bold text-slate-950">{customVerdict.title}</p>
-                          <p className="mt-1 text-sm leading-6 text-slate-700">{customVerdict.detail}</p>
+                          <p className="mt-1 text-sm leading-6 text-slate-700">{humanizeReasons(customVerdict.detail)}</p>
                           {selectedCustomStock && <p className="mt-2 text-xs text-slate-500">{selectedCustomStock.name} · {selectedCustomStock.sector || "Sector unavailable"}</p>}
                           {customReasoningRows.length > 0 && (
                             <div className="mt-4 rounded-lg border border-white/70 bg-white/70 p-3">
                               <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Decision evidence</p>
                               <ul className="mt-2 space-y-1 text-xs leading-5 text-slate-600">
                                 {customReasoningRows.map((reason) => (
-                                  <li key={reason}>- {reason}</li>
+                                  <li key={reason}>- {humanizeReasons(reason)}</li>
                                 ))}
                               </ul>
                             </div>
@@ -1373,7 +1383,7 @@ export function TradePlanPage() {
         </div>
       </div>
 
-      {!dataLoading && <>
+      {!dataLoading && mode !== "fresh" && <>
         <ResearchDivider title="Historical research plan" detail="The same model applied to the holdings above using dated closes · illustrative, cannot place orders" />
         <HistoricalModelPlan holdings={holdings} cash={cash} preference={preference} />
       </>}

@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import type { UserProfile } from "@/lib/auth";
 import { getUserJourney, readUserExperience } from "@/lib/userExperience";
-import { AlertTriangle, TrendingUp, TrendingDown, Minus, ShieldAlert, WalletCards } from "lucide-react";
-import { Badge, ProgressBar, StatCard } from "@/components/UI";
+import { AlertTriangle, ArrowRight, Bell, CalendarClock, Compass, TrendingUp, TrendingDown, Minus, Sparkles } from "lucide-react";
+import { Metric, ProgressBar } from "@/components/UI";
+import { UpdateItem } from "@/components/ResearchNotifications";
+import { buildHoldingsResearch } from "@/lib/holdingsResearch";
+import type { ResearchNoticeState } from "@/lib/researchNotices";
+import { buildStarterPlan } from "@/lib/starterPlan";
 import { TermTooltip } from "@/components/TermTooltip";
 import { formatPercent, getOverviewData, getMarketIndex, getMacroData } from "@/lib/data";
 import { formatCurrency, getDecisionSnapshot, buildTradePlan, explainInvestorModel } from "@/lib/product";
@@ -17,18 +21,16 @@ function getMarketStanceLabel(regime: string | undefined): { label: string; colo
   return { label: "NEUTRAL", color: "slate", icon: <Minus className="h-4 w-4" /> };
 }
 
-function getActionLabel(decision: string | undefined, eligible: boolean) {
-  return {label:decision ?? "UNAVAILABLE",color:"slate",description:eligible
-    ? "Strategic stance and personalized proposal eligibility are evaluated separately."
-    : "Market stance is research context. Personalized proposals are withheld until verified inputs are available."};
-}
+export type HomeTarget = "my-plan" | "trust" | "notifications" | "stocks" | "market" | "portfolio";
 
 export function CommandCenterPage({
   onNavigate,
   user,
+  updates,
 }: {
-  onNavigate: (page: "my-plan" | "trust") => void;
+  onNavigate: (page: HomeTarget) => void;
   user: UserProfile;
+  updates?: ResearchNoticeState;
 }) {
   const userData = useUserData();
   const [holdings, setHoldings] = useState<{symbol:string;quantity:number;avgPrice?:number}[]>([]);
@@ -47,7 +49,6 @@ export function CommandCenterPage({
   const { decision, allocation, risk, latestMonth, latestEod } = getDecisionSnapshot();
   const experience = readUserExperience(user.id);
   const preview = buildTradePlan(holdings, cash, 1000, experience?.riskPreference, version);
-  const portfolioPricesComplete = preview.portfolioValue !== null;
   const result = preview.intelligence;
   const journey = getUserJourney(experience);
   const firstName = user.name?.trim().split(/\s+/)[0];
@@ -61,121 +62,128 @@ export function CommandCenterPage({
 
   const regime = overview?.regime_label;
   const marketStance = getMarketStanceLabel(regime);
-  const action = getActionLabel(preview.intelligence.provenance.strategyStance, preview.intelligence.proposalEligible);
 
   const marketIndex = getMarketIndex();
   const latestMarket = marketIndex[marketIndex.length - 1];
   const macroData = getMacroData();
   const latestMacro = macroData[macroData.length - 1];
 
+  const research = buildHoldingsResearch(holdings);
+  const held = research?.stocks ?? [];
+  const marketValue = held.reduce((sum, s) => sum + s.value, 0);
+  const costBasis = held.every((s) => s.acquisition !== null) ? held.reduce((sum, s) => sum + (s.acquisition ?? 0), 0) : null;
+  const gain = costBasis !== null && costBasis > 0 ? marketValue - costBasis : null;
+  const inPicks = held.filter((s) => s.targetWeight > 0).length;
+  const freshAmount = experience?.freshMoneyPending ? experience.freshMoneyAmount : 0;
+  const starter = holdings.length === 0 && (freshAmount || cash) > 0 ? buildStarterPlan(freshAmount || cash, experience?.riskPreference ?? "moderate") : null;
+  const stanceTone = marketStance.color === "green" ? "text-gain" : marketStance.color === "red" ? "text-loss" : marketStance.color === "amber" ? "text-amber-600" : "text-slate-900";
+  const picksMonth = research?.modelMonth ?? latestMonth;
+  const picksDate = new Date((picksMonth || "2026-01") + "-01T00:00:00");
+  const picksLabel = picksDate.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const nextUpdate = (() => { const d = new Date(picksDate); d.setMonth(d.getMonth() + 2); return d.toLocaleDateString("en-IN", { month: "long", year: "numeric" }); })();
+  const unreadUpdates = updates ? updates.items.filter((i) => !updates.acknowledged.includes(i.id)) : [];
+  const shownUpdates = (unreadUpdates.length ? unreadUpdates : updates?.items ?? []).slice(0, 4);
+  const stanceText = decision?.decision === "RETAIN" ? "Hold steady, add slowly"
+    : decision?.decision === "DEFENSIVE" ? "Play it safe"
+    : decision?.decision === "REBALANCE" ? "Rebalance the mix"
+    : decision?.decision ?? "—";
+
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-2 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h2 className="text-xl font-bold text-slate-900">{greeting}{firstName ? `, ${firstName}` : ""}</h2>
-          <p className="text-sm text-slate-500 mt-1">{homeSubtitle}</p>
-        </div>
-        <div className="flex flex-wrap gap-2 text-xs">
-          <Badge color={overview ? "blue" : "amber"}>{overview ? `Model month ${latestMonth}` : "Model view unavailable"}</Badge>
-          <Badge color={latestEod !== "—" ? "green" : "slate"}>{latestEod !== "—" ? `Latest EOD ${latestEod}` : "EOD date unavailable"}</Badge>
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900">{greeting}{firstName ? `, ${firstName}` : ""}</h2>
+          <p className="mt-1 text-sm text-slate-500">{homeSubtitle}</p>
         </div>
       </div>
 
-      {/* ── LATEST MODEL DECISION ─────────────────────────────────────────── */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-slate-800 mb-4">Latest Model Decision</h3>
-        {!overview && <div role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Current market and model summary is unavailable in the loaded data. No recommendation is being shown.</div>}
-        <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-          <div>
-            {overview && <div className="flex flex-wrap items-center gap-2">
-              <Badge color={marketStance.color === "green" ? "green" : marketStance.color === "red" ? "red" : marketStance.color === "amber" ? "amber" : marketStance.color === "blue" ? "blue" : "slate"}>
-                <span className="flex items-center gap-1">{marketStance.icon} Market: {marketStance.label}</span>
-              </Badge>
-              <Badge color={risk.status === "Normal" ? "green" : risk.status === "Caution" ? "amber" : "red"}>
-                <TermTooltip term="risk overlay">Risk: {risk.status}</TermTooltip>
-              </Badge>
-            </div>}
-            {overview && <div className={`mt-4 rounded-lg p-5 ${action.color === "green" ? "bg-emerald-50" : action.color === "amber" ? "bg-amber-50" : action.color === "red" ? "bg-red-50" : "bg-slate-50"}`}>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Monthly model view</p>
-              <p className={`mt-1 text-2xl font-bold ${action.color === "green" ? "text-emerald-900" : action.color === "amber" ? "text-amber-900" : action.color === "red" ? "text-red-900" : "text-slate-900"}`}>
-                {action.label}
-              </p>
-              <p className="mt-2 text-sm leading-6 text-slate-700">{action.description}</p>
-            </div>}
-          </div>
+      {/* Market strip */}
+      {overview ? <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="surface-card p-4">
+          <p className="section-eyebrow flex items-center gap-1.5"><Compass size={12} /> Market</p>
+          <p className={`mt-1.5 flex items-center gap-1.5 text-lg font-semibold ${stanceTone}`}>{marketStance.icon}{regime ?? "Unknown"}</p>
+          <p className="mt-0.5 text-xs text-slate-500">Daily risk check: <span className={risk.status === "Normal" ? "font-medium text-gain" : "font-medium text-amber-600"}>{risk.status}</span></p>
+        </div>
+        <div className="surface-card p-4">
+          <p className="section-eyebrow">Model stance</p>
+          <p className="mt-1.5 text-lg font-semibold text-slate-900">{stanceText}</p>
+          <p className="mt-0.5 text-xs text-slate-500"><TermTooltip term="factor">Signal: {decision?.decision ?? "—"}</TermTooltip></p>
+        </div>
+        <div className="surface-card p-4">
+          <p className="section-eyebrow flex items-center gap-1.5"><CalendarClock size={12} /> Model picks</p>
+          <p className="mt-1.5 text-lg font-semibold text-slate-900">{picksLabel}</p>
+          <p className="mt-0.5 text-xs text-slate-500">Next update early {nextUpdate}</p>
+        </div>
+        <div className="surface-card p-4">
+          <p className="section-eyebrow">Nifty 200 · VIX</p>
+          <p className="mt-1.5 text-lg font-semibold tabular-nums text-slate-900">{latestMarket?.close?.toLocaleString("en-IN", { maximumFractionDigits: 0 }) ?? "—"}<span className="ml-2 text-sm font-medium text-slate-500">VIX {latestMacro?.india_vix?.toFixed(1) ?? "—"}</span></p>
+          <p className="mt-0.5 text-xs text-slate-500">Closing data to {latestEod}</p>
+        </div>
+      </section> : <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The market summary has not loaded yet. Refresh the page in a moment.</div>}
 
-          {overview && <div className="rounded-lg bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Why?</p>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              {explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible)}
-            </p>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button
-                onClick={() => onNavigate("my-plan")}
-                className="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                View My Plan
-              </button>
+      <div className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
+        {/* Next step / portfolio */}
+        <section className="surface-card overflow-hidden">
+          {portfolioLoading ? <p className="p-5 text-sm text-slate-500">Loading your portfolio…</p>
+          : portfolioError ? <p role="alert" className="p-5 text-sm text-loss">Your saved portfolio could not be loaded. Try again in a moment.</p>
+          : holdings.length === 0 ? <>
+            <div className="border-b border-slate-100 bg-gradient-to-r from-brand-50 to-white px-5 py-4">
+              <p className="section-eyebrow flex items-center gap-1.5 text-brand-700"><Sparkles size={12} /> Your next step</p>
+              <h3 className="mt-1 text-lg font-semibold text-slate-900">{starter ? `Your starter plan for ${formatCurrency(freshAmount || cash)} is ready` : "Build your starter plan"}</h3>
+              <p className="mt-1 text-sm text-slate-600">{starter
+                ? `${starter.rows.length} stocks from the ${starter.modelMonth} picks, bought in ${starter.stages.length === 1 ? "one go" : `${starter.stages.length} steps`}. ${starter.stages.length > 1 ? `Step 1 is ${formatCurrency(starter.stages[0].amount)} at the next trading session.` : ""}`
+                : "Tell My Plan how much you want to invest. It lists the stocks, share counts, prices and when to buy each part."}</p>
             </div>
-          </div>}
-        </div>
-      </section>
+            {starter && <div className="divide-y divide-slate-100 px-5">
+              {starter.rows.slice(0, 5).map((r) => (
+                <div key={r.stock.symbol} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                  <div className="min-w-0"><p className="font-semibold text-slate-900">{r.stock.symbol}</p><p className="truncate text-xs text-slate-500">{r.stock.sector}</p></div>
+                  <p className="text-right tabular-nums text-slate-700">{r.shares} × {formatCurrency(r.price)}<span className="block text-xs text-slate-400">{formatCurrency(r.amount)}</span></p>
+                </div>
+              ))}
+              {starter.rows.length > 5 && <p className="py-2.5 text-xs text-slate-500">+ {starter.rows.length - 5} more in the full plan</p>}
+            </div>}
+            <div className="px-5 py-4"><button onClick={() => onNavigate("my-plan")} className="btn-primary">{starter ? "Open my starter plan" : "Start My Plan"} <ArrowRight size={15} /></button></div>
+          </> : <>
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <div><p className="section-eyebrow">Your portfolio</p><h3 className="mt-1 text-lg font-semibold text-slate-900">{held.length} holdings · {inPicks} in this month's picks</h3></div>
+              <button onClick={() => onNavigate("portfolio")} className="btn-ghost">Open portfolio <ArrowRight size={15} /></button>
+            </div>
+            <div className="grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-4">
+              <Metric label="Market value" value={formatCurrency(marketValue)} detail={research ? `at ${research.last} closes` : undefined} />
+              <Metric label="Gain / loss" value={gain === null ? "—" : <span className={gain >= 0 ? "text-gain" : "text-loss"}>{gain >= 0 ? "+" : "−"}{formatCurrency(Math.abs(gain))}</span>} detail={gain !== null && costBasis ? `${gain >= 0 ? "+" : ""}${((gain / costBasis) * 100).toFixed(1)}% on cost` : "Add buy prices to see this"} />
+              <Metric label="Cash" value={formatCurrency(cash || 0)} detail="recorded in My Plan" />
+              <Metric label="Not in picks" value={String(held.length - inPicks)} detail="review at next rebalance" />
+            </div>
+            <div className="px-5 pb-5"><button onClick={() => onNavigate("my-plan")} className="btn-primary">Review my plan <ArrowRight size={15} /></button></div>
+          </>}
+        </section>
 
-      {/* ── YOUR PORTFOLIO ────────────────────────────────────────────────── */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-semibold text-slate-800 mb-4">Your Portfolio</h3>
-        {portfolioLoading ? <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">Loading your saved portfolio…</p> : portfolioError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">Your saved portfolio is unavailable. Try again later; values are hidden until the data loads.</p> : holdings.length === 0 && cash === 0 ? <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-600"><p className="font-medium text-slate-800">{journey === "new-investor" ? "Your portfolio is empty" : "Add your existing holdings"}</p><p className="mt-1">{journey === "new-investor" ? "Enter an amount in My Plan to see a simple model-based starting plan." : journey === "existing-investor-fresh-money" ? "Add your current holdings and fresh investment amount in My Plan to compare both with model targets." : "Add or import your current holdings in My Plan to compare them with model targets."}</p><button onClick={() => onNavigate("my-plan")} className="mt-3 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">{journey === "new-investor" ? "Start My Plan" : "Review holdings in My Plan"}</button></div> : <>
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <StatCard
-            label={portfolioPricesComplete ? "Portfolio valuation" : "Known market subtotal"}
-            value={portfolioPricesComplete ? formatCurrency(preview.portfolioValue) : result.coverage.valued ? formatCurrency(result.knownSubtotal) : "Unavailable"}
-            subvalue={`${preview.intelligence.valuation.replaceAll("_"," ")} · ${preview.intelligence.coverage.valued}/${preview.intelligence.coverage.total} holdings · ${result.assessedHoldings ? result.assessedHoldings + " health assessments" : "holding health unavailable"}`}
-            icon={<WalletCards className="h-5 w-5" />}
-            color="slate"
-          />
-          <StatCard
-            label="Invested amount"
-            value={result.costedHoldings ? formatCurrency(result.acquisitionSubtotal) : "Unavailable"}
-            subvalue={`Acquisition cost · ${result.costedHoldings}/${result.coverage.total} holdings`}
-            icon={<TrendingUp className="h-5 w-5" />}
-            color="blue"
-          />
-          <StatCard
-            label="Available Cash"
-            value={formatCurrency(cash || 0)}
-            subvalue="Recorded cash"
-            icon={<WalletCards className="h-5 w-5" />}
-            color="green"
-          />
-          <StatCard
-            label="Personal proposal"
-            value={result.proposalEligible ? "Eligible for review" : "Withheld"}
-            subvalue={`Market overlay: ${risk.status}`}
-            icon={<ShieldAlert className="h-5 w-5" />}
-            color={risk.status === "Normal" ? "green" : risk.status === "Caution" ? "amber" : "red"}
-          />
-        </div>
-        <div className="mt-4 rounded-lg bg-slate-50 p-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">What this means for you</p>
-          <p className="mt-2 text-sm leading-6 text-slate-600">
-            {result.proposalEligible
-              ? "Review the quantities and cash constraints in My Plan."
-              : "Verified portfolio prices and eligible model targets are required before a personal trade proposal can be made."}
-          </p>
-        </div>
-        </>}
-      </section>
+        {/* Updates */}
+        <section className="surface-card flex flex-col">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+            <div className="flex items-center gap-2"><Bell size={15} className="text-slate-500" /><h3 className="text-sm font-semibold text-slate-900">Latest updates</h3>
+              {unreadUpdates.length > 0 && <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">{unreadUpdates.length}</span>}</div>
+            <button onClick={() => onNavigate("notifications")} className="text-xs font-semibold text-brand-700 hover:underline">See all</button>
+          </div>
+          <div className="flex-1 divide-y divide-slate-100 px-5">
+            {shownUpdates.length ? shownUpdates.map((item) => <UpdateItem key={item.id} item={item} compact done={updates?.acknowledged.includes(item.id) ?? false} />)
+              : <p className="py-4 text-sm text-slate-500">You're all caught up.</p>}
+          </div>
+        </section>
+      </div>
 
-      {/* ── MODEL VIEW ────────────────────────────────────────────────────── */}
-      {overview && <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex items-center gap-2 mb-4">
-          <h3 className="text-sm font-semibold text-slate-800">Model View</h3>
-          <TermTooltip term="factor">
-            <span className="text-xs text-slate-400">What the model currently favours</span>
-          </TermTooltip>
+      {/* Model view */}
+      {overview && <section className="surface-card p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">What the model favours</h3>
+            <TermTooltip term="factor"><span className="text-xs text-slate-400">Factor mix for {latestMonth}</span></TermTooltip>
+          </div>
+          <button onClick={() => onNavigate("trust")} className="text-xs font-semibold text-brand-700 hover:underline">How has it performed?</button>
         </div>
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
           <div className="space-y-3">
             {[
               ["Momentum", allocation?.momentum_weight || 0],
@@ -185,35 +193,21 @@ export function CommandCenterPage({
             ].map(([label, value]) => (
               <div key={label as string}>
                 <div className="mb-1 flex justify-between text-xs text-slate-600">
-                  <TermTooltip term={label as string}>
-                    <span>{label}</span>
-                  </TermTooltip>
-                  <span>{formatPercent(value as number, 0)}</span>
+                  <TermTooltip term={label as string}><span>{label}</span></TermTooltip>
+                  <span className="tabular-nums">{formatPercent(value as number, 0)}</span>
                 </div>
-                <ProgressBar value={value as number} />
+                <ProgressBar value={value as number} color="#2563eb" />
               </div>
             ))}
           </div>
-          <div className="rounded-lg bg-slate-50 p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Market indicators</p>
-            <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-              <div className="rounded-md bg-white p-2">
-                <p className="text-slate-500">Nifty 200</p>
-                <p className="mt-1 font-semibold text-slate-900">{latestMarket?.close?.toLocaleString() || "—"}</p>
-              </div>
-              <div className="rounded-md bg-white p-2">
-                <p className="text-slate-500">India VIX</p>
-                <p className="mt-1 font-semibold text-slate-900">{latestMacro?.india_vix?.toFixed(1) || "—"}</p>
-              </div>
-              <div className="rounded-md bg-white p-2">
-                <p className="text-slate-500">10Y G-Sec</p>
-                <p className="mt-1 font-semibold text-slate-900">{latestMacro?.ten_year_yield?.toFixed(1) || "—"}%</p>
-              </div>
-              <div className="rounded-md bg-white p-2">
-                <p className="text-slate-500">USD/INR</p>
-                <p className="mt-1 font-semibold text-slate-900">{latestMacro?.usd_inr?.toFixed(2) || "—"}</p>
-              </div>
+          <div>
+            <p className="text-sm leading-6 text-slate-600">{explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible).replace(/ ?Personal proposals are withheld[^.]*\./, "")}</p>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              {[["10Y G-Sec", latestMacro?.ten_year_yield != null ? `${latestMacro.ten_year_yield.toFixed(2)}%` : "—"], ["USD/INR", latestMacro?.usd_inr?.toFixed(2) ?? "—"]].map(([k, v]) => (
+                <div key={k} className="rounded-md border border-slate-200 px-3 py-2"><p className="text-slate-500">{k}</p><p className="mt-0.5 font-semibold tabular-nums text-slate-900">{v}</p></div>
+              ))}
             </div>
+            <button onClick={() => onNavigate("my-plan")} className="btn-ghost mt-4">View My Plan</button>
           </div>
         </div>
       </section>}

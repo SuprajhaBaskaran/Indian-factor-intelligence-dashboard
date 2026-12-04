@@ -143,13 +143,13 @@ try {
   await fill.page.getByText("Loading factor basket history…").waitFor({state:"hidden"});
   assert.equal(fill.requested.filter(key=>key.endsWith("/factor_baskets.json")).length,1);
   await fill.open("/stock?symbol=360ONE");
-  await fill.page.getByText(/Observed daily OHLCV/).first().waitFor();
-  await fill.page.getByText(/Compare alternatives for 360ONE/).waitFor();
+  await fill.page.getByText(/Recent sessions/).first().waitFor();
+  await fill.page.getByText(/Compare 360ONE with/).waitFor();
   await fill.page.getByRole("button",{name:"Trust",exact:true}).click();
   await fill.page.getByText("0 common verified outer periods").waitFor();
   await fill.page.getByText("Original published research baseline").waitFor();
   await fill.page.getByRole("button",{name:"My Plan",exact:true}).click();
-  await fill.page.getByText(/A personal proposal requires verified prices/).waitFor();
+  await fill.page.getByText(/Historical model-based plan/).first().waitFor();
   await screenshot(fill.page,"INVESTOR_PLAN_FIXTURE");
   await fill.page.getByRole("button",{name:"Portfolio",exact:true}).click();
   await fill.page.getByText("360ONE",{exact:true}).first().waitFor();
