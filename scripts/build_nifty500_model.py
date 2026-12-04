@@ -451,6 +451,7 @@ for m in common:
     ew[m] = {e: 1 / len(names) for e in names}
 index_rets = [idx200[add_months(m, 1)] / idx200[m] - 1 for m in common]
 
+ew200 = {m: {e: 1 / len(x) for e in x} for m in common for x in [[e for e in nifty200_of(m, members(m)[0]) if e in wide.columns and not math.isnan(wide.at[m, e])]] if x}
 backtest = {
     "months": [add_months(m, 1) for m in common],
     "start": common[0] if common else None,
@@ -467,6 +468,9 @@ backtest = {
     # backtest run on today's Nifty 200 list.
     "todaysMembersEqualWeight": stats(run(ew_today, common), common),
     "nifty200Index": stats(index_rets, common),
+    "nifty200EqualWeight": stats(run(ew200, common), common),
+    # Regime model label behind each month's picks (None before it starts).
+    "regimes": [allocations[m].get("regime_label") for m in common],
 }
 
 def split_stats(book):
@@ -487,7 +491,6 @@ validation = {
     "previous": split_stats(previous_by_month),
     "equalWeight": split_stats(ew),
 }
-ew200 = {m: {e: 1 / len(x) for e in x} for m in common for x in [[e for e in nifty200_of(m, members(m)[0]) if e in wide.columns and not math.isnan(wide.at[m, e])]] if x}
 validation200 = {
     "model": split_stats(n200_by_month),
     "static": split_stats(static200_by_month),

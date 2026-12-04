@@ -238,7 +238,7 @@ export interface Nifty500Model {
   coverage: { latest: { month: string; members: number; priced: number; modelled: number; membership: string }; splitsAdjusted: number; pricesThrough: string; reportLagMonths: number };
   backtest: {
     months: string[]; start: string; method: string;
-    nifty500Model: Nifty500Track; nifty500Static?: Nifty500Track; nifty500Previous?: Nifty500Track; nifty200Model: Nifty500Track; nifty200Static?: Nifty500Track; nifty200Published?: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
+    nifty500Model: Nifty500Track; nifty500Static?: Nifty500Track; nifty500Previous?: Nifty500Track; nifty200Model: Nifty500Track; nifty200Static?: Nifty500Track; nifty200Published?: Nifty500Track; nifty200EqualWeight?: Nifty500Track; regimes?: (string | null)[]; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
   };
   validation?: {
     rule: string; selection: string; trainMonths: string[]; testMonths: string[];
