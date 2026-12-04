@@ -15,23 +15,34 @@ export function Card({
   action?: React.ReactNode;
 }) {
   return (
-    <div
-      className={`bg-white rounded-xl border border-slate-200 shadow-sm ${className}`}
+    <section
+      className={`surface-card ${className}`}
     >
       {(title || action) && (
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-          <div>
+        <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-3.5">
+          <div className="min-w-0">
             {title && (
-              <h3 className="text-sm font-semibold text-slate-800">{title}</h3>
+              <h3 className="text-[15px] font-semibold tracking-tight text-slate-900">{title}</h3>
             )}
             {subtitle && (
-              <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
+              <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
             )}
           </div>
           {action}
         </div>
       )}
       <div className="p-5">{children}</div>
+    </section>
+  );
+}
+
+/** A compact labelled figure used for portfolio and plan summaries. */
+export function Metric({ label, value, detail }: { label: string; value: React.ReactNode; detail?: React.ReactNode }) {
+  return (
+    <div className="rounded-md border border-slate-200/80 bg-slate-50/60 px-3.5 py-3">
+      <dt className="text-[11px] font-medium uppercase tracking-wider text-slate-500">{label}</dt>
+      <dd className="mt-1 text-lg font-semibold tracking-tight text-slate-900 tabular-nums">{value}</dd>
+      {detail && <p className="mt-0.5 text-xs text-slate-500">{detail}</p>}
     </div>
   );
 }
@@ -61,19 +72,19 @@ export function StatCard({
   };
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+    <div className="surface-card p-5">
       <div className="flex items-start justify-between">
         <div className="flex-1">
           <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
             {label}
           </p>
-          <p className="text-2xl font-bold text-slate-900 mt-1">{value}</p>
+          <p className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-950 tabular-nums">{value}</p>
           {subvalue && (
             <p className="text-xs text-slate-500 mt-1">{subvalue}</p>
           )}
         </div>
         <div
-          className={`w-10 h-10 rounded-lg flex items-center justify-center ${iconBg[color]}`}
+          className={`w-9 h-9 rounded-md flex items-center justify-center ${iconBg[color]}`}
         >
           {icon || <Activity className="w-5 h-5" />}
         </div>
@@ -107,15 +118,15 @@ export function Badge({
   const colorMap: Record<string, string> = {
     slate: "bg-slate-100 text-slate-700",
     blue: "bg-blue-100 text-blue-700",
-    green: "bg-emerald-100 text-emerald-700",
-    red: "bg-red-100 text-red-700",
-    amber: "bg-amber-100 text-amber-700",
-    purple: "bg-purple-100 text-purple-700",
+    green: "bg-emerald-50 text-emerald-700",
+    red: "bg-red-50 text-red-700",
+    amber: "bg-amber-50 text-amber-800",
+    purple: "bg-purple-50 text-purple-700",
   };
   const sizeMap = { xs: "px-2 py-0.5 text-[10px]", sm: "px-2.5 py-1 text-xs" };
   return (
     <span
-      className={`inline-flex items-center font-medium rounded-full ${colorMap[color]} ${sizeMap[size]}`}
+      className={`inline-flex items-center font-semibold rounded ring-1 ring-inset ring-black/5 ${colorMap[color]} ${sizeMap[size]}`}
     >
       {children}
     </span>
@@ -186,14 +197,14 @@ export function Table({
   }
 
   return (
-    <div className="overflow-auto rounded-lg border border-slate-100" style={{ maxHeight }}>
+    <div className="overflow-auto rounded-md border border-slate-200/80" style={{ maxHeight }}>
       <table className="w-full min-w-[640px] text-sm">
-        <thead className="sticky top-0 bg-slate-50 z-10">
+        <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur">
           <tr className="border-b border-slate-200">
             {columns.map((col) => (
               <th
                 key={col.key}
-                className={`px-3 py-2.5 font-semibold text-slate-600 text-xs uppercase tracking-wider ${
+                className={`whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 ${
                   col.align === "right"
                     ? "text-right"
                     : col.align === "center"
@@ -211,7 +222,7 @@ export function Table({
           {data.map((row, idx) => (
             <tr
               key={rowKey ? rowKey(row, idx) : idx}
-              className={`border-b border-slate-100 hover:bg-slate-50 transition-colors ${
+              className={`border-b border-slate-100 last:border-0 hover:bg-brand-50/40 transition-colors ${
                 onRowClick ? "cursor-pointer" : ""
               }`}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -219,7 +230,7 @@ export function Table({
               {columns.map((col) => (
                 <td
                   key={col.key}
-                  className={`px-3 py-2.5 text-slate-700 ${
+                  className={`px-3 py-3 align-middle text-slate-700 ${
                     col.align === "right"
                       ? "text-right tabular-nums"
                       : col.align === "center"
@@ -266,7 +277,7 @@ export function ProgressBar({
 export function LoadingSpinner({ message = "Loading..." }: { message?: string }) {
   return (
     <div className="flex flex-col items-center justify-center py-20">
-      <div role="status" aria-label={message} className="w-8 h-8 border-[3px] border-slate-200 border-t-blue-600 rounded-full animate-spin" />
+      <div role="status" aria-label={message} className="w-8 h-8 border-[3px] border-slate-200 border-t-brand-600 rounded-full animate-spin" />
       <p className="text-sm text-slate-500 mt-3">{message}</p>
     </div>
   );

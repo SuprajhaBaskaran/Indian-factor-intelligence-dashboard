@@ -6,6 +6,7 @@ import { useUserData } from "@/lib/userData";
 import { useAuth } from "@/lib/auth";
 import { readUserExperience, getUserJourney } from "@/lib/userExperience";
 import type { PageId } from "@/components/Layout";
+import { HistoricalPortfolioResearch, ResearchDivider } from "@/components/HoldingsResearch";
 
 export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId, symbol?:string) => void }) {
   const { user } = useAuth();
@@ -157,6 +158,12 @@ export function FinalPortfolioPage({ onNavigate }: { onNavigate?: (page: PageId,
           </div>
         </Card>
       )}
+
+      {holdingsRows.length > 0 && <>
+        <ResearchDivider title="Historical research" detail="Your saved holdings measured against dated daily closes and the latest monthly model · descriptive and illustrative only" />
+        <HistoricalPortfolioResearch holdings={holdings} cash={cash} preference={experience?.riskPreference}
+          onStock={onNavigate ? (symbol) => onNavigate("stock-inspector", symbol) : undefined} />
+      </>}
       </>}
     </div>
   );
