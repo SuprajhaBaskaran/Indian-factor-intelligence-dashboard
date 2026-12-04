@@ -228,6 +228,8 @@ export function loadUniverseExtension(): Promise<UniverseExtension | null> {
  * The same factor model rerun on the Nifty 500 by scripts/build_nifty500_model.py,
  * with point-in-time membership. Loaded on demand; its stocks are priced from
  * the snapshot or the extension above. */
+type Nifty500Period = { cagr: number; maxDrawdown: number; sharpeLike: number | null };
+export interface Nifty500Split { train: Nifty500Period; test: Nifty500Period }
 export interface Nifty500Track { cagr: number; vol: number; maxDrawdown: number; sharpeLike: number | null; curve: number[] }
 export interface Nifty500Model {
   generatedAt: string;
@@ -236,7 +238,11 @@ export interface Nifty500Model {
   coverage: { latest: { month: string; members: number; priced: number; modelled: number; membership: string }; splitsAdjusted: number; pricesThrough: string; reportLagMonths: number };
   backtest: {
     months: string[]; start: string; method: string;
-    nifty500Model: Nifty500Track; nifty200Model: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
+    nifty500Model: Nifty500Track; nifty500Previous?: Nifty500Track; nifty200Model: Nifty500Track; nifty500EqualWeight: Nifty500Track; todaysMembersEqualWeight: Nifty500Track; nifty200Index: Nifty500Track;
+  };
+  validation?: {
+    rule: string; selection: string; trainMonths: string[]; testMonths: string[];
+    model: Nifty500Split; previous: Nifty500Split; equalWeight: Nifty500Split;
   };
   sources: string[];
 }
