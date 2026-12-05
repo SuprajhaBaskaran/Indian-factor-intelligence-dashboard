@@ -8,7 +8,7 @@ import { buildHoldingsResearch } from "@/lib/holdingsResearch";
 import type { ResearchNoticeState } from "@/lib/researchNotices";
 import { buildStarterPlan } from "@/lib/starterPlan";
 import { TermTooltip } from "@/components/TermTooltip";
-import { formatPercent, getOverviewData, getMarketIndex, getMacroData, getLatestMacroReading } from "@/lib/data";
+import { formatPercent, getOverviewData, getMarketIndex, getMacroData, getLatestMacroReading, getLiveFactorMix } from "@/lib/data";
 import { formatCurrency, getDecisionSnapshot, buildTradePlan, explainInvestorModel } from "@/lib/product";
 import { useUserData } from "@/lib/userData";
 
@@ -61,6 +61,7 @@ export function CommandCenterPage({
     : "See how your saved holdings compare with the model’s latest monthly targets.";
 
   const regime = overview?.regime_label;
+  const liveMix = getLiveFactorMix();
   const marketStance = getMarketStanceLabel(regime);
 
   const marketIndex = getMarketIndex();
@@ -179,17 +180,15 @@ export function CommandCenterPage({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-slate-900">What the model favours</h3>
-            <TermTooltip term="factor"><span className="text-xs text-slate-400">Factor mix for {latestMonth}</span></TermTooltip>
+            <TermTooltip term="factor"><span className="text-xs text-slate-400">Factor mix of the live picks for {liveMix?.month ?? latestMonth}</span></TermTooltip>
           </div>
           <button onClick={() => onNavigate("trust")} className="text-xs font-semibold text-brand-700 hover:underline">How has it performed?</button>
         </div>
         <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
           <div className="space-y-3">
             {[
-              ["Momentum", allocation?.momentum_weight || 0],
-              ["Value", allocation?.value_weight || 0],
-              ["Quality", allocation?.quality_weight || 0],
-              ["Low Volatility", allocation?.low_volatility_weight || 0],
+              ["Momentum", liveMix?.momentum ?? 0],
+              ["Low Volatility", liveMix?.lowVolatility ?? 0],
             ].map(([label, value]) => (
               <div key={label as string}>
                 <div className="mb-1 flex justify-between text-xs text-slate-600">
@@ -201,7 +200,9 @@ export function CommandCenterPage({
             ))}
           </div>
           <div>
-            <p className="text-sm leading-6 text-slate-600">{explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible).replace(/ ?Personal proposals are withheld[^.]*\./, "")}</p>
+            <p className="text-sm leading-6 text-slate-600">{liveMix
+              ? `Picks for ${liveMix.month} were made in a ${liveMix.regime ?? "unknown"} market, so the model weighed Momentum ${Math.round(liveMix.momentum * 100)}% and Low Volatility ${Math.round(liveMix.lowVolatility * 100)}%.${liveMix.next ? ` Early ${liveMix.next.month} reading: ${liveMix.next.regime}. If it holds at month end, next month goes ${Math.round(liveMix.next.momentum * 100)}% Momentum / ${Math.round((1 - liveMix.next.momentum) * 100)}% Low Volatility.` : ""} Risk overlay: ${risk.status.toLowerCase()}.`
+              : explainInvestorModel(regime, allocation, decision?.decision, risk.status, result.proposalEligible).replace(/ ?Personal proposals are withheld[^.]*\./, "")}</p>
             <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
               {[["10Y G-Sec", getLatestMacroReading("ten_year_yield") ? `${getLatestMacroReading("ten_year_yield")!.value.toFixed(2)}%` : "—"], ["USD/INR", getLatestMacroReading("usd_inr")?.value.toFixed(2) ?? "—"]].map(([k, v]) => (
                 <div key={k} className="rounded-md border border-slate-200 px-3 py-2"><p className="text-slate-500">{k}</p><p className="mt-0.5 font-semibold tabular-nums text-slate-900">{v}</p></div>

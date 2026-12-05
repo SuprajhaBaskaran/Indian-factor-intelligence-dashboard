@@ -289,6 +289,24 @@ function withNifty200Plan(rows: PortfolioTarget[], plan: Nifty200Plan | null): P
   ];
 }
 
+/** Momentum share of the live rule for a regime label; the rest is Low Volatility. */
+export function regimeMomentumShare(label: string | null | undefined): number {
+  return label === "Bull / Expansion" || label === "Recovery" ? 1
+    : label === "Bear / Stress" || label === "High Volatility / Risk-Off" ? 0 : 0.5;
+}
+
+/** The factor mix the live picks actually use, plus the month-to-date regime reading for next month. */
+export function getLiveFactorMix(): { month: string; regime: string | null; momentum: number; lowVolatility: number;
+  next: { month: string; regime: string; momentum: number } | null } | null {
+  const plan = nifty200Plan;
+  if (!plan) return null;
+  const momentum = regimeMomentumShare(plan.regime);
+  const preview = monthlyPreviews.at(-1)?.allocation;
+  const next = preview && preview.month > plan.modelMonth && preview.regime_label
+    ? { month: preview.month, regime: preview.regime_label, momentum: regimeMomentumShare(preview.regime_label) } : null;
+  return { month: plan.modelMonth, regime: plan.regime, momentum, lowVolatility: 1 - momentum, next };
+}
+
 /** Every retained daily price row, for market-wide summaries. */
 export function getAllDailyStockPrices(): readonly DailyPricePoint[] {
   return dailyPrices;

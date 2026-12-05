@@ -19,6 +19,7 @@ import {
   getNewsDailyFeatures,
   getNewsFeatures,
   getSectorIndex,
+  getLiveFactorMix,
 } from "@/lib/data";
 import type { NewsArticle } from "@/types";
 
@@ -193,7 +194,6 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
   const newsArticles = getNewsArticles(40);
   const newsDaily = getNewsDailyFeatures();
   const latestRegime = getLatestRegime();
-  const latestAllocation = getLatestAllocation();
   const latestDecision = getLatestByMonth(getAllocationDecisions());
 
   const latestNifty = nifty200.at(-1);
@@ -242,11 +242,10 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
     return a > 0.66 ? "bg-red-600 text-white" : a > 0.33 ? "bg-red-400 text-white" : "bg-red-100 text-red-900";
   };
 
-  const factorRows = latestAllocation ? [
-    { label: "Momentum", value: latestAllocation.momentum_weight, color: "#2563eb" },
-    { label: "Value", value: latestAllocation.value_weight, color: "#059669" },
-    { label: "Quality", value: latestAllocation.quality_weight, color: "#7c3aed" },
-    { label: "Low volatility", value: latestAllocation.low_volatility_weight, color: "#d97706" },
+  const liveMix = getLiveFactorMix();
+  const factorRows = liveMix ? [
+    { label: "Momentum", value: liveMix.momentum, color: "#2563eb" },
+    { label: "Low volatility", value: liveMix.lowVolatility, color: "#d97706" },
   ] : [];
 
   return (
@@ -379,7 +378,7 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
 
         {/* Model + macro */}
         <div className="space-y-5">
-          <Panel title="How the model is positioned" subtitle={latestAllocation ? `Factor mix for ${shortDate(latestAllocation.month)}` : undefined}>
+          <Panel title="How the model is positioned" subtitle={liveMix ? `Live picks for ${shortDate(liveMix.month)} · ${liveMix.regime ?? "regime unknown"}` : undefined}>
             {factorRows.length ? <div className="space-y-3">
               {factorRows.map((row) => (
                 <div key={row.label}>
@@ -388,7 +387,7 @@ function MarketDashboard({ onOpenStock }: { onOpenStock?: (symbol: string) => vo
                 </div>
               ))}
             </div> : <p className="text-sm text-slate-500">The model's factor mix has not loaded yet.</p>}
-            {latestDecision?.reason && <p className="mt-4 text-xs leading-5 text-slate-500">{latestDecision.reason}</p>}
+            {liveMix && <p className="mt-4 text-xs leading-5 text-slate-500">The regime decides the mix: Momentum in Bull or Recovery, Low Volatility in Bear or High Volatility, half each when Sideways.{liveMix.next ? ` Early ${shortDate(liveMix.next.month)} reading: ${liveMix.next.regime}. If it holds at month end, the next picks go ${Math.round(liveMix.next.momentum * 100)}% Momentum / ${Math.round((1 - liveMix.next.momentum) * 100)}% Low Volatility.` : ""}</p>}
           </Panel>
           <Panel flush title="Macro">
             <dl className="divide-y divide-slate-100 text-sm">
