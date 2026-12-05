@@ -23,9 +23,12 @@ import { useUserData } from "@/lib/userData";
 import { importHoldings } from "@/lib/portfolioInputs";
 import { HistoricalModelPlan } from "@/components/HoldingsResearch";
 import { StarterPlan } from "@/components/StarterPlan";
+import { starterProfiles } from "@/lib/starterPlan";
 import { getDecisionSnapshot } from "@/lib/product";
 import { humanizeReasons, reasonLabel } from "@/lib/reasonText";
-import { getNifty500DataAudit, getPortfolioTargets, getRecommendationUniverses, getStockSymbols, getStocks } from "@/lib/data";
+import { getDailyStockPrices, getNifty500DataAudit, getPortfolioTargets, getRecommendationUniverses, getStockSymbols, getStocks } from "@/lib/data";
+import { useGuardrails } from "@/lib/guardrails";
+import { portfolioRules } from "@/lib/portfolioEngine";
 
 type TradeMode = "fresh" | "rebalance";
 type HoldingEntryMode = "import" | "manual" | "paste";
@@ -366,7 +369,22 @@ export function TradePlanPage() {
     [minimumTradeValue, normalizedCustomQuery, planCash, holdings, preference, portfolioVersion, invalidDraft],
   );
   const customTradeRow = normalizedCustomQuery ? preview.rows.find((row) => row.symbol === normalizedCustomQuery) : null;
-  const customPrice = normalizedCustomQuery ? getLatestPrice(normalizedCustomQuery) : null;
+  const customPrice = normalizedCustomQuery
+    ? getLatestPrice(normalizedCustomQuery) ?? (getDailyStockPrices(normalizedCustomQuery).at(-1)?.close || null)
+    : null;
+  const guardrails = useGuardrails();
+  // Illustrative sizing for one stock idea, the same way the starter plan sizes a position:
+  // your amount less the cash reserve, at most the profile's (or your tighter) per-stock limit.
+  const customIdea = useMemo(() => {
+    if (!customTarget || !(planCash > 0) || customPrice === null) return null;
+    const rules = portfolioRules[preference] ?? portfolioRules.moderate;
+    const reserve = Math.max(rules.reserve, guardrails.minReserve ?? 0);
+    const investable = Math.min(planCash * (1 - reserve), guardrails.maxNewMoney ?? Infinity);
+    const stockShare = Math.min(starterProfiles[preference]?.maxStock ?? 0.15, guardrails.maxStock ?? Infinity);
+    const slice = investable * stockShare;
+    const shares = Math.floor(slice / customPrice);
+    return { slice, shares, amount: shares * customPrice, stockShare };
+  }, [customTarget, planCash, customPrice, preference, guardrails]);
   const customHeldQuantity = holdings.find((holding) => holding.symbol === normalizedCustomQuery)?.quantity || 0;
   const customVerdict = useMemo(() => normalizedCustomQuery.length === 0
     ? null
@@ -384,7 +402,9 @@ export function TradePlanPage() {
       ? {
           tone: "green" as const,
           title: "Model supports this stock",
-          detail: `${normalizedCustomQuery} is in this month’s basket. Add more money above, save your plan, and the assistant can size it against the rest of your portfolio.`,
+          detail: customIdea && customIdea.shares > 0 && !guardrails.paused
+            ? `${normalizedCustomQuery} is in this month’s basket. From your plan cash, about ${formatShareCount(customIdea.shares)} for ${formatCurrency(customIdea.amount)}, buying within ${formatPriceRange(customPrice)}, keeps it within ${(customIdea.stockShare * 100).toFixed(0)}% of the money you can invest.`
+            : `${normalizedCustomQuery} is in this month’s basket. Add more money above, save your plan, and the assistant can size it against the rest of your portfolio.`,
         }
     : customTarget && customPlan && customPlan.rows.length > 0
       ? {
@@ -392,11 +412,29 @@ export function TradePlanPage() {
             title: "Model allows this stock",
             detail: `${normalizedCustomQuery} is in the current basket. Suggested quantity: ${formatShareCount(customPlan.rows[0].quantity)} inside ${formatPriceRange(customPrice)}.`,
         }
-      : customTarget
+      : customTarget && guardrails.paused
+        ? {
+            tone: "amber" as const,
+            title: "Model supports this stock, but your new buys are paused",
+            detail: `${normalizedCustomQuery} is in this month's picks. Resume new buys in Guardrails to see a suggested quantity.`,
+          }
+      : customTarget && customIdea && customIdea.shares > 0
+        ? {
+            tone: "green" as const,
+            title: "Model allows this stock",
+            detail: `${normalizedCustomQuery} is in this month's picks. Suggested: ${formatShareCount(customIdea.shares)} for about ${formatCurrency(customIdea.amount)}, buying within ${formatPriceRange(customPrice)}. That keeps it within ${(customIdea.stockShare * 100).toFixed(0)}% of the money you can invest, after your cash reserve.`,
+          }
+      : customTarget && customIdea
         ? {
             tone: "amber" as const,
             title: "Good stock, but amount is too small for a practical buy",
-            detail: customPlan?.message || `The stock is in the basket, but the current amount does not create a clean trade after sizing rules.`,
+            detail: `One share costs about ${formatCurrency(customPrice)}, more than the ${formatCurrency(customIdea.slice)} that one stock may take from your amount. Add money, or choose a lower-priced pick.`,
+          }
+      : customTarget
+        ? {
+            tone: "amber" as const,
+            title: planCash > 0 ? "Model supports this stock, but its price is unavailable" : "Model supports this stock",
+            detail: planCash > 0 ? `${normalizedCustomQuery} is in this month's picks, but no recent price is stored, so no quantity can be suggested.` : `${normalizedCustomQuery} is in this month's picks. Enter an amount above to see how many shares.`,
           }
         : {
             tone: "slate" as const,
@@ -404,7 +442,7 @@ export function TradePlanPage() {
             detail: selectedCustomStock
               ? `${normalizedCustomQuery} is known, but the model is not selecting it for this month. Keep it on watch instead of forcing a buy from this plan.`
               : `No exact symbol match yet. Choose one of the suggestions before using this as a personal stock check.`,
-          }, [customHeldQuantity, customPlan, customPrice, customTarget, customTradeRow, mode, normalizedCustomQuery, selectedCustomStock]);
+          }, [customHeldQuantity, customIdea, customPlan, customPrice, customTarget, customTradeRow, guardrails.paused, mode, normalizedCustomQuery, planCash, selectedCustomStock]);
   const customReasoningRows = useMemo(() => {
     if (!normalizedCustomQuery || !customVerdict) return [];
     if (!selectedCustomStock && !selectedCandidate && !customTarget) {
@@ -421,7 +459,7 @@ export function TradePlanPage() {
       rows.push(`${normalizedCustomQuery} has 0% target weight in this month's selected model basket.`);
       rows.push(`The basket currently keeps ${targets.length} stocks after factor ranking, regime weights, liquidity checks, and sizing constraints.`);
     }
-    if (selectedCandidate) {
+    if (selectedCandidate && !customTarget) {
       rows.push(`Candidate scan: rank ${selectedCandidate.rank}, ${selectedCandidate.recommendation.toLowerCase()} view${selectedCandidate.confidence !== undefined ? `, ${(selectedCandidate.confidence * 100).toFixed(0)}% confidence` : ""}.`);
       if (selectedCandidate.reason) rows.push(selectedCandidate.reason);
     } else if (!customTarget) {
